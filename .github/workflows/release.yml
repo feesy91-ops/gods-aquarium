@@ -1,9 +1,10 @@
 name: Release
 
-# Push a tag such as v0.13.2 to build the Windows release and attach it to a GitHub Release.
+# Publish a release on GitHub (Releases → Draft a new release, with a new tag such as v0.13.2):
+# this builds the Windows package and attaches the zip to that release.
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -23,4 +24,3 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist-win/*.zip
-          generate_release_notes: true
