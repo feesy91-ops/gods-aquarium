@@ -1,0 +1,26 @@
+name: Release
+
+# Push a tag such as v0.13.2 to build the Windows release and attach it to a GitHub Release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node tests/engine.test.cjs --quick
+      - run: npx electron-builder --win zip --x64 --publish never
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist-win/*.zip
+          generate_release_notes: true

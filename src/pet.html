@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>Bitling</title>
+  <link rel="stylesheet" href="pet.css">
+  <script src="engine.js" defer></script>
+  <script src="board.js" defer></script>
+  <script src="pet.js" defer></script>
+</head>
+<body>
+  <div class="tank" id="tank">
+    <canvas id="aquarium"></canvas>
+    <div class="bar" id="bar">
+      <span class="handle" title="拖动这里移动窗口"><i></i><span id="title">微光</span></span>
+      <span class="tools porthole-only">
+        <button id="feedBtn" title="投一点食物">喂</button>
+        <button id="expandBtn" title="展开观察台（也可以双击水面）">⤢</button>
+        <button id="journalBtn" title="饲养手记">记</button>
+        <button id="menuBtn" title="更多">⋯</button>
+      </span>
+      <span class="tools obs-only">
+        <button id="followBtn" class="wide" title="镜头跟着主角">跟随主角</button>
+        <button id="fitBtn" class="wide" title="看整个世界">全景</button>
+        <button id="obsAtlasBtn" title="进化图册">图册</button>
+        <button id="obsJournalBtn" title="饲养手记">记</button>
+        <button id="obsMenuBtn" title="鱼缸、设置与存档">⋯</button>
+        <button id="collapseBtn" class="wide" title="收回角落（Esc）">收起</button>
+      </span>
+    </div>
+    <div class="meters porthole-only" id="meters"></div>
+    <div class="caption porthole-only" id="caption"></div>
+    <div class="notice" id="notice" role="status" aria-live="polite"></div>
+    <div class="atlas" id="atlas" hidden>
+      <div class="atlas-head">
+        <div class="atlas-title">进化图册</div>
+        <div class="atlas-tabs"><button data-tab="species" class="on">物种</button><button data-tab="records">里程碑</button></div>
+        <label class="atlas-filter"><input type="checkbox" id="atlasAliveOnly"> 只看现存</label>
+        <button class="atlas-close" id="atlasClose" title="关上图册">×</button>
+      </div>
+      <div class="atlas-sub" id="atlasSub"></div>
+      <div class="atlas-body" id="atlasBody"></div>
+    </div>
+    <div class="setup" id="setup" hidden>
+      <div class="setup-card">
+        <div class="setup-title">投下第一个字节<button class="setup-help" id="setupHelp" type="button">这是什么？</button></div>
+        <div class="setup-row">
+          <input id="setupByte" maxlength="2" autocomplete="off" spellcheck="false" aria-label="第一个字节：一个字母、数字或符号">
+          <div class="setup-read" id="setupRead">打一个字母、数字或符号</div>
+        </div>
+        <input id="setupName" maxlength="12" placeholder="给这支血脉起个名字（可不填）" autocomplete="off" spellcheck="false">
+        <div class="setup-actions"><button id="setupRandom" type="button">交给水来选</button><button id="setupDrop" type="button" class="primary">投放</button></div>
+      </div>
+    </div>
+    <div class="setup intro" id="intro" hidden>
+      <div class="setup-card">
+        <div class="setup-title" id="introTitle"></div>
+        <div class="intro-text" id="introText"></div>
+        <div class="intro-dots" id="introDots"></div>
+        <div class="setup-actions"><button id="introSkip" type="button">跳过</button><button id="introNext" type="button" class="primary">下一步</button></div>
+      </div>
+    </div>
+    <aside class="panel obs-only" id="panel">
+      <section class="card" id="starCard"></section>
+      <section class="card" id="pickCard" hidden></section>
+      <section class="card">
+        <h3>物种 <small id="speciesCount"></small></h3>
+        <ol class="species" id="speciesList"></ol>
+      </section>
+      <section class="card">
+        <h3>主机仪表盘 <small>电脑的状态就是它们的气候</small></h3>
+        <div class="env" id="envBox"></div>
+      </section>
+      <section class="card">
+        <h3>种群变化 <small>最近</small></h3>
+        <canvas id="chart" width="560" height="220"></canvas>
+      </section>
+      <section class="card">
+        <h3>化学定律 <small>上帝只写规则，不写物种</small></h3>
+        <div class="laws" id="laws"></div>
+        <ol class="godlog" id="lawLog"></ol>
+      </section>
+      <section class="card">
+        <h3>神力记录</h3>
+        <ol class="godlog" id="godLog"></ol>
+      </section>
+    </aside>
+    <div class="powers obs-only" id="powers">
+      <button data-power="bait"><b>撒饵</b><small></small></button>
+      <button data-power="current"><b>暖流</b><small></small></button>
+      <button data-power="light"><b>光照</b><small></small></button>
+      <button data-power="barrier"><b>隔离</b><small></small></button>
+    </div>
+    <div class="hint obs-only" id="hint">拖动平移 · 滚轮缩放 · 点一只看看它 · Esc 收起</div>
+  </div>
+</body>
+</html>

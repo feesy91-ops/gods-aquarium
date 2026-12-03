@@ -1,0 +1,482 @@
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const E = require(path.join(__dirname, '..', 'src', 'engine.js'));
+// --quick (npm run test:quick) skips the long evolutionary runs: a minute instead of about ten.
+const QUICK = process.argv.includes('--quick');
+
+const run = (e, seconds, feeder, env = {}) => { const n = Math.round(seconds / 0.05); for (let i = 0; i < n; i++) { if (feeder) feeder(e, i); e.step(0.05, env); } };
+const rnd = () => Math.random();
+// Typed food lands near whoever the camera follows (here: the oldest living creature).
+const typing = (e, i) => { if (i % 50 === 0) { const c = e.creatures[0]; e.feed(c.x + (rnd() - .5) * 500, c.y - 150, 1, ['letter', 'letter', 'digit', 'space', 'symbol'][Math.floor(rnd() * 5)]); } };
+const cell = () => { const e = new E(); for (let i = 0; i < 6; i++) e.nurtureBy(5); return e; };
+const isolate = (e, genome) => { // one adult with a chosen genome, alone in clear water
+  const c = e.creatures[0]; c.genome = genome; c.age = 100; c.energy = 40; c.held = []; c.x = 2400; c.y = 1500; c.vx = c.vy = 0;
+  e.food = []; e.laws.photonRate = 0; e.spawnAcc = -1e9; return c;
+};
+
+// 1. The genetic code: real stop codons, BREAK carries a 4-base template, the first ancestor is one byte.
+{
+  assert.equal(E.translateCodon('TAA'), 'STOP'); assert.equal(E.translateCodon('TAG'), 'STOP'); assert.equal(E.translateCodon('TGA'), 'STOP');
+  assert.equal(E.translateCodon('ACA'), E.translateCodon('ACT'), 'third base is usually silent');
+  assert.deepEqual(E.translate('ACG' + 'TAA' + 'ACG'), ['FWD'], 'translation stops at a stop codon');
+  assert.deepEqual(E.decode('CTG' + 'CGTG' + 'ACA'), [{ op: 'BREAK', arg: 0x6e }, { op: 'FWD', arg: null }], 'BREAK reads the next four bases as its template');
+  assert.equal(E.describeProgram('TGT' + 'CTGCGTG').join(' → '), '吸附 → 分解[0x6E]');
+  assert.equal(E.matchOf(0x6e, 0x6e), 1); assert.equal(E.matchOf(0x00, 0xff), 0);
+  const e = new E();
+  assert.equal(e.creatures[0].genome.length, 4, 'the first ancestor is one byte');
+}
+
+// 2. Replication errors: rates and kinds look sane over many copies.
+{
+  const e = new E(); const kinds = {}; let silent = 0;
+  const g = 'ACGTTGCAAGCTTACGGATCCATGCAAGT';
+  for (let i = 0; i < 20000; i++) {
+    const r = e._replicate(g);
+    if (r.notes.length && r.notes[0].silent) silent++;
+    for (const n of r.notes) kinds[n.kind] = (kinds[n.kind] || 0) + 1;
+    assert.match(r.genome, /^[ACGT]+$/);
+  }
+  assert.ok(kinds.point > 0 && kinds.dup > 0 && kinds.insert > 0 && kinds.delete > 0 && kinds.invert > 0);
+  assert.ok(silent > 0, 'some mutations are silent');
+}
+
+// 3. Chemistry. (a) The oldest way: whatever touches the membrane is wrapped in and slowly dissolves.
+{
+  const e = cell(), c = isolate(e, 'AAA');
+  e.feed(c.x, c.y, 1, 'letter'); e.food[0].x = c.x; e.food[0].y = c.y; e.food[0].vx = e.food[0].vy = 0;
+  run(e, 0.1);
+  assert.equal(c.held.length, 1, 'engulfed on contact');
+  assert.equal(c.held[0].v >= 0x61 && c.held[0].v <= 0x7a, true, 'a letter is made of a letter-range byte');
+  const before = c.energy; run(e, e.laws.digestTime + 0.5);
+  assert.equal(c.held.length, 0, 'digested');
+  assert.ok(c.energy > before, 'passive digestion gives energy');
+  assert.ok(c.income.care > 0 && c.income.passive > 0);
+}
+// (b) Breaking with a template that fits the byte pays more than one that does not.
+{
+  const gain = template => {
+    const e = cell(), c = isolate(e, 'CTG' + template);
+    c.held.push({ v: 0x6e, kind: 'letter', base: 8, t: 0, enter: 1, ox: 0, oy: 0, grabbed: false });
+    const before = c.energy; e._break(c, E.decode(c.genome)[0].arg); return c.energy - before;
+  };
+  const fit = gain('CGTG'), misfit = gain('GCAC'); // 0x6E vs its exact opposite 0x91
+  assert.ok(fit > misfit * 3, `matching template pays (${fit.toFixed(2)} vs ${misfit.toFixed(2)})`);
+}
+// (c) Grab reaches beyond the membrane; extend reaches further.
+{
+  const e = cell(), c = isolate(e, 'AAG');
+  const f = e._addParticle('plankton', c.x + c.radius + 6, c.y, 300); e.step(0.05);
+  e._grab(c); assert.equal(c.held.length, 1, 'grabbed just outside the membrane');
+  e._addParticle('plankton', c.x + c.radius + 70, c.y, 300); e.step(0.05);
+  e._grab(c); assert.equal(c.held.length, 1, 'too far without extending');
+  c.reach = 0; for (let i = 0; i < 3; i++) c.reach = Math.min(e.laws.extendMax, c.reach + e.laws.extendStep);
+  e._grab(c); assert.equal(c.held.length, 2, 'a pseudopod reaches it');
+  assert.ok(f);
+}
+// (d) Grabbing a neighbour takes a little of it, never below the floor: no one is drained to death.
+{
+  const e = cell(), c = isolate(e, 'AAG');
+  const o = e._createCreature(c.x + c.radius + 10, c.y, 'ACG', 1, null, c.species, []); o.age = 100; o.energy = e.laws.biteFloor + 3; e.creatures.push(o);
+  e.step(0.05); e._grab(c); e._grab(c);
+  assert.ok(Math.abs(o.energy - e.laws.biteFloor) < 0.05, 'stops at the floor');
+  assert.equal(c.held[0].kind, 'flesh');
+  assert.equal(e.amendLaw('biteSize', 0).ok, true);
+  o.energy = 40; c.held = []; e._grab(c); assert.equal(c.held.length, 0, 'with biteSize 0, leeching is impossible');
+}
+// (e) Laws are bounded, logged, and carry an author.
+{
+  const e = new E();
+  assert.equal(e.amendLaw('passive', 5).ok, false, 'out of range');
+  assert.equal(e.amendLaw('gravity', 1).ok, false, 'unknown law');
+  assert.equal(e.amendLaw('passive', 0.4, 'agent:gpt-x').ok, true);
+  assert.equal(e.lawLog[0].source, 'agent:gpt-x'); assert.equal(e.laws.passive, 0.4);
+}
+// (f) Light from the GPU makes photons; death leaves dust made of the genome.
+{
+  const dark = new E(), bright = new E();
+  run(dark, 30, null, { glare: 0 }); run(bright, 30, null, { glare: 1 });
+  const photons = e => e.food.filter(f => f.kind === 'photon').length;
+  assert.ok(photons(bright) > photons(dark) * 2, 'more light, more photons');
+  const d = new E(); d.creatures[0].age = 1e5; run(d, 6.5); // just after it fades (6 s): the spore it leaves may soon eat the dust
+  assert.ok(d.food.some(f => f.kind === 'dust'), 'dust left behind');
+}
+
+// 4. A byte cannot divide; a cell can. Hunger never kills.
+{
+  const e = new E(); e.creatures[0].energy = 150; e.creatures[0].age = 100;
+  run(e, 20); assert.equal(e.creatures.length, 1);
+  for (let i = 0; i < 6; i++) e.nurtureBy(5);
+  e.creatures[0].energy = 150; run(e, 10);
+  assert.ok(e.creatures.length >= 2 || e.creatures[0].splitProgress > 0, 'a cell buds when overfull');
+  const s = new E(); run(s, 2500); assert.equal(s.deaths, 0); assert.equal(s.creatures.length, 1);
+}
+
+// 5. Save → restore is exact and deterministic; corrupt and old saves are rejected.
+{
+  const e = cell(); run(e, 1200, typing);
+  e.godPower('bait', { x: 2000, y: 1200 }); e.amendLaw('extendMax', 120);
+  const snap = JSON.parse(JSON.stringify(e.serialize()));
+  const a = new E(snap), b = new E(JSON.parse(JSON.stringify(snap)));
+  assert.deepEqual(a.serialize(), snap);
+  run(a, 120); run(b, 120); assert.deepEqual(a.serialize(), b.serialize());
+  const bad = JSON.parse(JSON.stringify(snap)); bad.creatures[0].genome = 'ACGX'; assert.throws(() => new E(bad));
+  const badLaw = JSON.parse(JSON.stringify(snap)); badLaw.laws.passive = 9; assert.throws(() => new E(badLaw));
+  for (const v of [2, 3, 4]) { try { new E({ version: v }); assert.fail(); } catch (err) { assert.equal(err.oldVersion, v); } }
+}
+
+// 6. Lifespan turnover and spores keep the line alive.
+{
+  const e = new E(); e.creatures[0].age = 1e5; run(e, 10);
+  assert.equal(e.deaths, 1); assert.equal(e.creatures.length, 1); assert.equal(e.ancestry.length, 1);
+}
+
+// 7. God powers: shared interface, cooldowns, validation, effects.
+{
+  const e = cell();
+  assert.equal(e.godPower('bait', { x: 2000, y: 1200 }).ok, true);
+  const again = e.godPower('bait', { x: 2000, y: 1200 }); assert.equal(again.ok, false); assert.ok(again.wait > 0);
+  assert.equal(e.godPower('fireball', {}).ok, false);
+  assert.equal(e.godPower('light', { x: -5, y: 10 }).ok, false);
+  assert.equal(e.godPower('light', { x: 1000, y: 1000 }, 'hacker; rm -rf').ok, false);
+  assert.equal(e.godPower('light', { x: 1000, y: 1000 }, 'agent:claude-opus').ok, true);
+  const c = e.creatures[0]; c.x = 1000; c.y = 1500; c.age = 100;
+  assert.equal(e.godPower('barrier', { x1: 1100, y1: 600, x2: 1100, y2: 2400 }).ok, true);
+  let crossed = false;
+  // (going round the end of the wall is allowed; passing through it is not)
+  for (let i = 0; i < 1200; i++) { const was = c.x; c.vx = 40; c.heading = 0; c.thrust = 1; e.step(0.05); if (was <= 1100 && c.x > 1100 && c.y > 620 && c.y < 2380) crossed = true; }
+  assert.equal(crossed, false, 'barrier blocks');
+  assert.ok(e.food.some(f => f.kind === 'photon'), 'light makes photons');
+  const f = new E(); const k = f.creatures[0]; k.age = 100; const x0 = k.x;
+  for (let i = 0; i < 60; i++) { if (i % 20 === 0) f.flow(k.x, k.y, 1, 0, 2); f.step(0.05); }
+  assert.ok(k.x > x0 + 5, 'current carries creatures');
+}
+
+// 8. The host computer as climate: a harsh machine is harder to live in, but life goes on.
+{
+  const m = new E(); m.step(0.05, { murk: 1 }); assert.equal(m._senseScale, 0.5);
+  m.step(0.05, { temp: 1 }); assert.ok(m._mutScale > 1.5);
+}
+
+// 9. Plankton feeds the world but does not count as care.
+{
+  const e = new E(); run(e, 1800);
+  assert.equal(e.nurture, 0, 'only care raises the growth stage');
+}
+
+// 10. Selection on chemistry: when breaking well matters, templates that fit the food win.
+if (!QUICK) {
+  // (Evolution is noisy: single runs range from about 55% to over 90% fitting, so the verdict pools five runs and asks
+  //  only that the fitting half has clearly grown from where it started, half of the population.)
+  let fit = 0, total = 0;
+  for (let t = 0; t < 5; t++) {
+    const e = cell(); e.laws.passive = 0.25; e.spawnAcc = -1e9; e.laws.photonRate = 0; e.laws.biteSize = 0;
+    const base = e.creatures[0];
+    base.genome = 'TGTCTGCGTG'; base.age = 100;            // grab, break[0x6E] — fits letters
+    for (let k = 0; k < 7; k++) {
+      const g = k % 2 ? 'TGTCTGCGTG' : 'TGTCTGGCAC';        // half carry break[0x91] — the opposite of letters
+      const c = e._createCreature(1400 + k * 300, 1500, g, 1, null, base.species, []); c.age = 100 + k * 500; e.creatures.push(c);
+    }
+    run(e, 3 * 3600, (en, i) => { if (i % 10 === 0) { const c = en.creatures[i % en.creatures.length]; en.feed(c.x + (rnd() - .5) * 80, c.y - 40, 1, 'letter'); } });
+    for (const c of e.creatures) { total++; if (E.decode(c.genome).some(p => p.op === 'BREAK' && E.matchOf(p.arg, 0x6e) >= 0.75)) fit++; }
+  }
+  console.log('selection on templates: fitting', fit, '/', total);
+  assert.ok(fit / total > 0.57, 'fitting templates spread');
+}
+
+// 12. Other universes: same chemistry, different alphabets.
+{
+  const D = E.CODES.digital, O = E.CODES.octal, C = E.CODES.carbon;
+  // The same six bits mean the same instruction in every alphabet: carbon TAA = 110000 = digital '110000' = octal 'PA'.
+  assert.equal(D.codonLen, 6); assert.equal(D.perByte, 8); assert.equal(O.codonLen, 2); assert.equal(O.perByte, 3);
+  assert.equal(D.translateCodon('110000'), 'STOP'); assert.equal(O.translateCodon('PA'), 'STOP');
+  for (let i = 0; i < 64; i++) {
+    const bits = i.toString(2).padStart(6, '0');
+    const carbon = [0, 2, 4].map(k => 'ACGT'[parseInt(bits.slice(k, k + 2), 2)]).join('');
+    const octal = [0, 3].map(k => 'ACGTBSPZ'[parseInt(bits.slice(k, k + 3), 2)]).join('');
+    assert.equal(D.translateCodon(bits), C.translateCodon(carbon)); assert.equal(O.translateCodon(octal), C.translateCodon(carbon));
+  }
+  // BREAK reads one byte's worth of symbols as its template: 8 bits, or 3 octal letters (9 bits, top bit dropped).
+  assert.deepEqual(D.decode('011110' + '01101110' + '000100'), [{ op: 'BREAK', arg: 0x6e }, { op: 'FWD', arg: null }]);
+  assert.deepEqual(O.decode('TP' + 'CSP'), [{ op: 'BREAK', arg: 0x6e }]);
+  assert.equal(D.byteOf('01101110'), '01101110');
+
+  for (const [u, re, len] of [['digital', /^[01]+$/, 8], ['octal', /^[ACGTBSPZ]+$/, 3]]) {
+    const e = new E(null, { universe: u });
+    assert.equal(e.universe, u); assert.equal(e.creatures[0].genome.length, len, u + ': the first ancestor is one byte');
+    assert.match(e.creatures[0].genome, re);
+    const g = e.creatures[0].genome.repeat(6); let changed = 0;
+    for (let i = 0; i < 5000; i++) { const r = e._replicate(g); assert.match(r.genome, re); if (r.genome !== g) changed++; }
+    assert.ok(changed > 50, u + ': copies mutate');
+    for (let i = 0; i < 6; i++) e.nurtureBy(5);
+    run(e, 600, typing);
+    const snap = JSON.parse(JSON.stringify(e.serialize()));
+    assert.equal(snap.version, 9); assert.equal(snap.universe, u);
+    const back = new E(snap); assert.equal(back.universe, u); assert.deepEqual(back.serialize(), snap);
+  }
+  // 0.8 saves (version 5) had no universe field and were all carbon.
+  const old = JSON.parse(JSON.stringify(cell().serialize())); old.version = 5; delete old.universe;
+  assert.equal(new E(old).universe, 'carbon');
+  assert.throws(() => new E(Object.assign(JSON.parse(JSON.stringify(old)), { version: 6, universe: 'silicon' })));
+
+  // The digital economy: compute packets come from an idle CPU. A busy CPU starves the water.
+  // (The rule is about supply; how many creatures that feeds depends on which byte the founder happened to be.)
+  const packets = temp => { const e = new E(null, { universe: 'digital' }); run(e, 120, null, { temp }); return e.food.filter(f => f.kind === 'plankton').length; };
+  const idle = packets(0.05), busy = packets(0.95);
+  console.log('digital: compute packets after 2 min — idle CPU', idle, ', busy CPU', busy);
+  assert.ok(idle > busy * 2.5, 'an idle CPU makes many more compute packets');
+}
+
+// 13. Body plans live in silent sites, and they matter physically.
+{
+  const C = E.CODES.carbon;
+  // Changing only the wobble base keeps the program but changes the body.
+  const long = ['ACT', 'ACA', 'ACC', 'ACG'].join('').repeat(4), wide = 'ACA'.repeat(16); // trait 0 (aspect) up or down, trait 1 (frill) kept smooth
+  assert.deepEqual(C.describeProgram(long), C.describeProgram(wide));
+  assert.ok(C.shapeOf(long).aspect > 1.5 && C.shapeOf(wide).aspect < 0.7, 'silent sites set the shape');
+  // One byte has (almost) nowhere to keep a body plan: the first ancestors are nearly round, in every universe.
+  for (const u of ['carbon', 'octal', 'digital']) for (let i = 0; i < 50; i++) {
+    const g = new E(null, { universe: u }).creatures[0].genome, sh = E.CODES[u].shapeOf(g);
+    assert.ok(sh.aspect > 0.7 && sh.aspect < 1.4 && sh.frill < 0.5, u + ' founder ' + g + ' is nearly round');
+  }
+  // The same 6-bit codes give the same body in every alphabet.
+  const toDigital = g => g.split('').map(ch => 'ACGT'.indexOf(ch).toString(2).padStart(2, '0')).join('');
+  assert.equal(E.CODES.digital.shapeOf(toDigital(long)).aspect.toFixed(6), C.shapeOf(long).aspect.toFixed(6));
+  // Organs sit where their genes sit.
+  const org = C.shapeOf('TAC' + 'ACA'.repeat(8) + 'TCA').organs; // SENSE (TAC) first, FIN (TCA) last
+  assert.equal(org[0].op, 'SENSE'); assert.equal(org[1].op, 'FIN'); assert.ok(org[0].pos < 0.2 && org[1].pos > 0.8);
+
+  // Physics. A long body swims faster and turns less per instruction; a wide one sweeps a broad front.
+  const e = new E(); const fl = e.form({ genome: long }), fw = e.form({ genome: wide });
+  assert.ok(fl.speed > 1.2 && fl.turn < 2 && fw.speed < 0.9 && fw.across > 1.2, JSON.stringify({ fl, fw }));
+  // Contact follows the outline: along the axis the long body reaches further, across it the wide one does.
+  const touches = (genome, dx, dy) => {
+    const w = new E(); const c = w.creatures[0]; c.genome = genome; c.radius = w.code.bodyOf(genome).radius; c.age = 10; c.energy = 50;
+    c.x = 2000; c.y = 1500; c.vx = 40; c.vy = 0; w.food = []; w.spawnAcc = -1e9;
+    const f = w._addParticle('manual', c.x + dx * c.radius, c.y + dy * c.radius, 100, 0x41); f.vx = f.vy = 0;
+    w.step(0.01, {}); return c.held.length > 0;
+  };
+  assert.equal(touches(long, 1.35, 0), true, 'long body: tip reaches 1.35 radii ahead');
+  assert.equal(touches(wide, 1.35, 0), false, 'wide body: nothing 1.35 radii ahead');
+  assert.equal(touches(wide, 0, 1.3), true, 'wide body: side reaches 1.3 radii');
+  assert.equal(touches(long, 0, 1.3), false, 'long body: narrow at the sides');
+  // The law can turn shape into looks only.
+  e.amendLaw('shapeEffect', 0); const f0 = e.form({ genome: long });
+  assert.ok(Math.abs(f0.speed - 1) < 1e-9 && Math.abs(f0.along - 1) < 1e-9 && f0.turn === Math.PI);
+  // 0.9 saves have no "shapeEffect": they start with the default.
+  const snap = JSON.parse(JSON.stringify(cell().serialize())); delete snap.laws.shapeEffect;
+  assert.equal(new E(snap).laws.shapeEffect, 1);
+}
+
+// 14. The hardware map: built from the machine, nothing invented, everything reachable, and it changes the water.
+{
+  const machine = { cpu: { cores: Array.from({ length: 16 }, (_, i) => ({ eff: i < 8 ? 1 : 0 })) }, mem: { dimms: [16, 16] }, gpus: [{ vramGB: 12 }],
+    disks: [{ id: 0, media: 'nvme', sizeGB: 1000, health: 'healthy' }, { id: 1, media: 'hdd', sizeGB: 2000, health: 'healthy', bad: { reallocated: 40, pending: 3, uncorrectable: 1 } }],
+    nets: [{ wifi: true, up: true }, { wifi: false, up: false }] };
+  const m = E.buildMap(machine);
+  assert.equal(JSON.stringify(E.buildMap(machine)), JSON.stringify(m), 'same computer, same map');
+  const kinds = k => m.zones.filter(z => z.kind === k).length;
+  assert.deepEqual([kinds('cpu'), kinds('mem'), kinds('gpu'), kinds('disk'), kinds('net')], [1, 1, 1, 2, 2]);
+  assert.equal(m.springs.length, 16); assert.equal(m.springs.filter(s => s.kind === 'big').length, 8);
+  assert.equal(m.zones.find(z => z.kind === 'mem').basins, 2);
+  assert.ok(m.reefs.length > 0 && m.reefs.every(r => r.disk === 1), 'bad sectors are reefs in that disk\'s river only');
+  assert.ok(m.dead.length > 0 && m.dead.every(r => r.disk === 1));
+  // Health without SMART numbers: a warning still shows; a healthy disk without numbers stays clean.
+  assert.ok(E.buildMap({ cpu: { logical: 4 }, disks: [{ id: 0, media: 'ssd', health: 'warning' }] }).reefs.length >= 2);
+  assert.equal(E.buildMap({ cpu: { logical: 4 }, disks: [{ id: 0, media: 'ssd', health: 'healthy' }] }).reefs.length, 0);
+  // What could not be read is not built: CPU and memory only → no shallows, rivers or straits.
+  const bare = E.buildMap({ cpu: { logical: 4 }, mem: { totalGB: 8 } });
+  assert.deepEqual(bare.zones.map(z => z.kind).sort(), ['cpu', 'mem']);
+  assert.equal(E.buildMap({}).zones.map(z => z.kind).join(), 'mem', 'nothing known: just open sea');
+  // A disconnected adapter's strait is closed: one unbroken wall across its lane.
+  const net1 = m.zones.find(z => z.kind === 'net' && z.index === 1);
+  assert.ok(m.walls.some(w => w[0] === net1.x && w[2] === net1.x && w[1] === net1.y && w[3] === net1.y + net1.h));
+  // Every region can be reached from the sea (flood fill on a coarse grid; walls block).
+  {
+    const G = 30, cols = Math.ceil(E.WIDTH / G), rows = Math.ceil(E.HEIGHT / G), open = new Uint8Array(cols * rows);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const px = (x + .5) * G, py = (y + .5) * G; let ok = px > 40 && px < E.WIDTH - 40 && py > 40 && py < E.HEIGHT - 80;
+      for (const w of m.walls) { if (!ok) break; const ex = w[2] - w[0], ey = w[3] - w[1], l2 = ex * ex + ey * ey || 1, t = Math.max(0, Math.min(1, ((px - w[0]) * ex + (py - w[1]) * ey) / l2)); if (Math.hypot(px - w[0] - ex * t, py - w[1] - ey * t) < 34) ok = false; }
+      for (const r of m.reefs) if (ok && Math.hypot(px - r.x, py - r.y) < r.r + 14) ok = false;
+      open[x + y * cols] = ok ? 1 : 0;
+    }
+    const seen = new Uint8Array(cols * rows), mem = m.zones.find(z => z.kind === 'mem');
+    const start = Math.floor((mem.x + mem.w / 2) / G) + Math.floor((mem.y + mem.h / 2) / G) * cols, q = [start]; seen[start] = 1;
+    while (q.length) { const i = q.pop(), x = i % cols, y = (i / cols) | 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, ny = y + dy, j = nx + ny * cols; if (nx >= 0 && ny >= 0 && nx < cols && ny < rows && open[j] && !seen[j]) { seen[j] = 1; q.push(j); } } }
+    for (const z of m.zones) {
+      if (z.kind === 'net' && !z.up) continue;
+      let reached = false; for (let y = Math.floor(z.y / G); y < Math.ceil((z.y + z.h) / G) && !reached; y++) for (let x = Math.floor(z.x / G); x < Math.ceil((z.x + z.w) / G); x++) if (seen[x + y * cols]) { reached = true; break; }
+      assert.ok(reached, z.kind + z.index + ' can be reached from the sea');
+    }
+  }
+  // In the world: the map is saved, the water differs by place.
+  const e = cell(); assert.equal(e.setMap(m).changed, true); assert.equal(e.setMap(m).changed, false, 'same map: nothing happens');
+  assert.equal(e.drainEvents().filter(v => v.type === 'terrain').length, 1);
+  const zones = { cores: Array.from({ length: 16 }, (_, i) => i === 3 ? 0.95 : 0.35), gpus: [0.9], disks: [0.2, 0.9], nets: [0.6, 0] };
+  run(e, 3, null, { temp: .35, zones });
+  const sp3 = m.springs[3], sp9 = m.springs[9];
+  assert.ok(e.localTemp(sp3.x, sp3.y) > e.localTemp(sp9.x, sp9.y) + 0.2, 'the busy core\'s spring is hotter');
+  assert.ok(e.localTemp(sp9.x, sp9.y) > e.localTemp(3200, 1500), 'springs are warmer than the open sea');
+  const d0 = m.zones.find(z => z.kind === 'disk' && z.index === 0), pl = e._placeAt((d0.inX + d0.outX) / 2, d0.y + d0.h / 2);
+  assert.ok(Math.sign(pl.flowX) === Math.sign(d0.outX - d0.inX) && Math.abs(pl.flowX) > 10, 'a river carries you from its inlet to its outlet');
+  assert.ok(e._placeAt(d0.outX, d0.y + d0.h / 2).flowY < -10 && e._placeAt(d0.outX, d0.y - 100).flowY < -5, 'at the outlet the water rises back into the sea');
+  assert.ok(Math.abs(e._placeAt(60, d0.y + d0.h / 2).flowX) < 1, 'the far ends are quiet backwaters, not dead ends you are pushed into');
+  const d1 = m.zones.find(z => z.kind === 'disk' && z.index === 1);
+  assert.equal(d1.inX, d0.outX); assert.equal(d1.outX, d0.inX); // the lower river empties where the upper one picks up
+  // Creatures dropped into the rivers are carried round and out, not piled against one end.
+  {
+    const w = cell(); w.setMap(m); const b = w.creatures[0], right = d0.w;
+    for (let k = 0; k < 40; k++) { const z = k % 2 ? d1 : d0; const c = w._createCreature(400 + (k * 97) % (right - 800), z.y + z.h / 2, b.genome, 1, null, b.species, []); c.age = 50; c.energy = 60; w.creatures.push(c); }
+    run(w, 300, null, { temp: .35, zones: { ...zones, disks: [0.9, 0.9] } });
+    const inRiver = w.creatures.filter(c => { const z = w.zoneAt(c.x, c.y); return z && z.kind === 'disk'; });
+    const jammed = inRiver.filter(c => c.x < 300 || c.x > right - 300).length;
+    console.log('rivers after 5 min of heavy disk use:', inRiver.length, 'still in the rivers,', jammed, 'at the ends');
+    assert.ok(inRiver.length < 25 && jammed < 15, 'the rivers flow back into the sea');
+  }
+  const dw = m.dead[0]; const still = e._placeAt(dw.x, dw.y);
+  assert.ok(still.dead && still.flowX === 0 && still.metabolism > e._placeAt(3200, 1500).metabolism, 'dead water is still and costly');
+  // Photons fall only in the shallows or just below their passages.
+  // (only once the shallows have been found: until then the GPU stays dark)
+  const g = m.zones.find(z => z.kind === 'gpu'); e.food = e.food.filter(f => f.kind !== 'photon');
+  run(e, 20, null, { temp: .35, glare: .9, zones });
+  assert.equal(e.food.filter(f => f.kind === 'photon').length, 0, 'an undiscovered GPU gives no light');
+  e._discover(g, null, false);
+  run(e, 20, null, { temp: .35, glare: .9, zones });
+  const photons = e.food.filter(f => f.kind === 'photon');
+  assert.ok(photons.length > 10 && photons.every(f => f.y < g.y + g.h + 600), 'light stays near the shallows');
+  // Saved with the world; older saves have no map; null takes it away.
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 9);
+  const back = new E(snap); assert.equal(back.map.fingerprint, m.fingerprint); assert.deepEqual(back.serialize(), snap);
+  const v6 = JSON.parse(JSON.stringify(cell().serialize())); v6.version = 6; delete v6.map; delete v6.netAcc;
+  assert.equal(new E(v6).map, null);
+  assert.equal(back.setMap(null).changed, true); assert.equal(back.map, null);
+  // A broken map is refused, not half-applied.
+  const broken = JSON.parse(JSON.stringify(m)); broken.zones[0].kind = 'quantum';
+  assert.equal(e.setMap(broken).ok, false);
+  const bad7 = JSON.parse(JSON.stringify(snap)); bad7.map.walls = Array(121).fill([0, 0, 1, 1]);
+  assert.throws(() => new E(bad7));
+}
+
+// 15. The first byte, the lineage's name, and the evolution atlas.
+{
+  // Every byte can be written in every alphabet and read back.
+  for (const u of ['carbon', 'octal', 'digital']) { const C = E.CODES[u]; for (let v = 0; v < 256; v++) assert.equal(C.toByte(C.fromByte(v)), v, u + ' ' + v); }
+  const a = new E(null, { founderByte: 0x41, lineage: '阿一' });
+  assert.equal(a.creatures[0].genome, 'CAAC', "'A' = 0x41 = 01000001 = CAAC");
+  assert.equal(a.species[0].name, '阿一');
+  assert.equal(a._newSpecies('CAACGT', 1).name, '阿一-β', 'later species carry the name');
+  assert.match(a.drainEvents()[0].text, /「A」（0x41）/);
+  assert.equal(new E(null, { founderByte: 0x41, universe: 'digital' }).creatures[0].genome, '01000001');
+  assert.equal(new E(null, { lineage: '<script>' }).lineage, '微光', 'names that look like markup are refused');
+  assert.equal(new E(null, { lineage: '一二三四五六七八九十一二三' }).lineage, '微光', 'too long');
+  // The atlas fills itself in as the world runs; firsts are announced once.
+  const e = new E(null, { founderByte: 0x37, lineage: '七' }); for (let i = 0; i < 6; i++) e.nurtureBy(5);
+  run(e, 3600, typing);
+  const kinds = e.records.map(r => r.kind);
+  assert.ok(kinds.includes('first-split') && kinds.includes('pop-10'), kinds.join());
+  assert.equal(new Set(kinds).size, kinds.length, 'each first only once');
+  assert.ok(e.records.every(r => !r.before), 'a new world saw all of its firsts happen');
+  assert.ok(e.atlas.length >= e.species.length && e.atlas.every(x => x.name.startsWith('七')));
+  const top = e.atlas.slice().sort((x, y) => y.peak - x.peak)[0];
+  assert.ok(top.peak > 0 && top.face.length > 0 && top.regions.length === 0, 'no map, so no regions');
+  const snap = JSON.parse(JSON.stringify(e.serialize()));
+  assert.equal(snap.version, 9); assert.equal(snap.lineage, '七');
+  assert.deepEqual(new E(snap).serialize(), snap);
+  // An older world opens its atlas without pretending its old firsts are news.
+  const old = JSON.parse(JSON.stringify(e.serialize())); old.version = 7; delete old.atlas; delete old.records; delete old.censusAt; delete old.lineage;
+  const o = new E(old); assert.equal(o.lineage, '微光'); o.drainEvents();
+  const opened = o.time;
+  run(o, 20, null);
+  // (A genuinely new first can happen in those 20 seconds; only what happened before opening must stay quiet.)
+  const fresh = o.records.filter(r => !r.before);
+  assert.ok(fresh.every(r => r.time >= opened), 'no false news: everything announced happened after opening');
+  assert.equal(o.drainEvents().filter(v => v.type === 'milestone').length, fresh.length);
+  assert.ok(o.records.some(r => r.before), 'the old firsts are kept, marked as earlier');
+  assert.ok(o.atlas.length > 0);
+}
+
+// 16. Exploration: a new world knows only the memory sea; what creatures reach is found, and only then wakes up.
+{
+  const machine = { cpu: { cores: Array.from({ length: 8 }, () => ({ eff: 1 })) }, mem: { dimms: [16, 16] }, gpus: [{ vramGB: 8 }],
+    disks: [{ id: 0, media: 'nvme', health: 'healthy' }], nets: [{ wifi: false, up: true }] };
+  const m = E.buildMap(machine), zones = { cores: Array(8).fill(.6), gpus: [.9], disks: [.5], nets: [1] };
+  const e = new E(null, { founderByte: 0x42 }); e.setMap(m); e.drainEvents();
+  assert.deepEqual(e.discovered, ['mem0'], 'only the memory sea at first');
+  assert.equal(e.zoneAt(e.creatures[0].x, e.creatures[0].y).kind, 'mem', 'the first creature wakes in the memory sea');
+  const mem = m.zones.find(z => z.kind === 'mem'), net = m.zones.find(z => z.kind === 'net'), gpu = m.zones.find(z => z.kind === 'gpu');
+  const lit = (x, y) => e.explored[Math.floor(x / E.FOG) + Math.floor(y / E.FOG) * E.FOG_COLS];
+  assert.equal(lit(mem.x + mem.w / 2, mem.y + mem.h / 2), 1); assert.equal(lit(gpu.x + 300, gpu.y + 300), 0); assert.equal(lit(net.x + 200, net.y + 300), 0);
+  // Undiscovered parts sleep: no light from the GPU, nothing through the strait.
+  run(e, 30, null, { temp: .35, glare: .9, zones });
+  assert.equal(e.food.filter(f => f.kind === 'photon').length, 0);
+  assert.equal(e.food.filter(f => f.x > net.x).length, 0, 'the strait is still closed to us');
+  // Someone swims into the shallows: it is found, announced once, and the light comes.
+  const c = e.creatures[0]; c.x = gpu.x + gpu.w / 2; c.y = gpu.y + gpu.h / 2; c.age = 10;
+  run(e, 1, null, { temp: .35, glare: .9, zones });
+  assert.ok(e.discovered.includes('gpu0'));
+  assert.ok(lit(c.x, c.y), 'the water around it is explored');
+  const rec = e.records.find(r => r.kind === 'found-gpu0'); assert.ok(rec && !rec.before && /GPU 浅滩/.test(rec.text));
+  assert.equal(e.drainEvents().filter(v => v.type === 'milestone' && /GPU/.test(v.text)).length, 1);
+  run(e, 20, null, { temp: .35, glare: .9, zones });
+  assert.ok(e.food.filter(f => f.kind === 'photon').length > 5, 'found shallows give light');
+  // Saved and read back exactly; a broken record is refused.
+  const snap = JSON.parse(JSON.stringify(e.serialize()));
+  const back = new E(snap); assert.deepEqual(back.discovered, e.discovered); assert.deepEqual([...back.explored], [...e.explored]);
+  assert.throws(() => new E({ ...snap, explored: snap.explored.slice(1) }), /探索记录/);
+  assert.throws(() => new E({ ...snap, discovered: ['<b>'] }), /已发现区域/);
+  // The same computer redrawn keeps what was found; a world opened from before 0.13 is stretched to the bigger
+  // size, and the parts its creatures already live in count as found long ago (no news).
+  back.setMap(null); back.setMap(m); assert.ok(back.discovered.includes('gpu0') || back.creatures.some(k => back.zoneAt(k.x, k.y) && back.zoneAt(k.x, k.y).kind === 'gpu'));
+  const old = JSON.parse(JSON.stringify(new E(null).serialize())); old.version = 8; old.time = 5000; delete old.explored; delete old.discovered;
+  old.creatures[0].x = 2000; old.creatures[0].y = 1000;
+  const o = new E(old); assert.equal(o.creatures[0].x, 3000); assert.equal(o.creatures[0].y, 1500);
+  o.creatures[0].x = gpu.x + 500; o.creatures[0].y = gpu.y + 400; o._censusAt = 0; o.drainEvents();
+  o.setMap(m);
+  assert.ok(o.discovered.includes('gpu0')); assert.ok(o.records.find(r => r.kind === 'found-gpu0').before);
+  assert.equal(o.drainEvents().filter(v => v.type === 'milestone').length, 0, 'old finds are history, not news');
+  if (!QUICK) {
+  // Over an hour from one byte (an observation: how far they get depends on how the lineage grows — a slow one
+  // can stay in the memory sea for the whole hour; a fast one has found most of the machine by then).
+  const w = new E(null, { founderByte: 0x61 }); for (let i = 0; i < 6; i++) w.nurtureBy(5); w.setMap(m);
+  const before = w.explored.reduce((a, b) => a + b, 0);
+  run(w, 3600, typing, { temp: .35, zones });
+  console.log('exploration after 1 h:', w.creatures.length, 'alive, found', w.discovered.join(' '), '—', Math.round(w.explored.reduce((a, b) => a + b, 0) / w.explored.length * 100) + '% of the water');
+  assert.ok(w.discovered[0] === 'mem0' && w.explored.reduce((a, b) => a + b, 0) >= before, 'exploration only grows');
+  for (const k of w.discovered) assert.ok(w.records.some(r => r.kind === 'found-' + k) || k === 'mem0', 'every find is in the atlas');
+  }
+}
+
+// 17. The circuit board under the water: same computer, same board; every piece finite, inside the world, in a real region.
+{
+  const B = require('../src/board.js');
+  const machines = [
+    { cpu: { cores: Array.from({ length: 16 }, (_, i) => ({ eff: i < 12 ? 1 : 0 })) }, mem: { dimms: [16, 16] }, gpus: [{ vramGB: 8 }], disks: [{ id: 0, media: 'nvme', sizeGB: 1000, health: 'healthy' }, { id: 1, media: 'usb', sizeGB: 1000, health: 'healthy' }], nets: [{ wifi: false, up: true }, { wifi: true, up: true }] },
+    { cpu: { cores: Array.from({ length: 8 }, () => ({ eff: 1 })) }, mem: { dimms: [8] }, gpus: [{ vramGB: 0, integrated: true }], disks: [{ id: 0, media: 'hdd', sizeGB: 2000, health: 'warning', bad: { reallocated: 30, pending: 2, uncorrectable: 0 } }], nets: [{ wifi: true, up: false }] },
+    { cpu: { cores: Array.from({ length: 32 }, (_, i) => ({ eff: i < 16 ? 1 : 0 })) }, mem: { dimms: [32, 32, 32, 32, 32, 32, 32, 32] }, gpus: [{ vramGB: 24 }, { vramGB: 16 }], disks: [{ id: 0, media: 'nvme', sizeGB: 4000, health: 'healthy' }, { id: 1, media: 'ssd', sizeGB: 500, health: 'healthy' }, { id: 2, media: 'hdd', sizeGB: 8000, health: 'healthy' }, { id: 3, media: 'usb', sizeGB: 64, health: 'unknown' }], nets: [{ wifi: false, up: true }, { wifi: true, up: true }, { wifi: false, up: false }] },
+    {},
+  ];
+  for (const mc of machines) {
+    const m = E.buildMap(mc), a = B.build(m), b = B.build(E.buildMap(mc));
+    assert.equal(JSON.stringify(a), JSON.stringify(b), 'same computer, same board');
+    const keys = new Set(['wall', ...m.zones.map(z => z.kind + z.index)]);
+    for (const it of a.items) {
+      assert.ok(keys.has(it.z), 'piece in a real region: ' + it.z);
+      for (const [k, v] of Object.entries(it)) if (typeof v === 'number') assert.ok(Number.isFinite(v) && (!/^[xy]/.test(k) || (v >= -200 && v <= Math.max(E.WIDTH, E.HEIGHT) + 200)), it.t + '.' + k + '=' + v);
+      if (it.pts) for (let i = 0; i < it.pts.length; i += 2) assert.ok(Number.isFinite(it.pts[i]) && it.pts[i] >= -50 && it.pts[i] <= E.WIDTH + 50 && it.pts[i + 1] >= -50 && it.pts[i + 1] <= E.HEIGHT + 50, it.t + ' point');
+    }
+    assert.ok(a.items.length > 50 && a.items.length < 3000, 'a readable amount of detail: ' + a.items.length);
+  }
+}
+
+// 11. From one byte: does a population form, and what do they live on? (fast-forwarded)
+const t0 = Date.now();
+for (let trial = 0; trial < (QUICK ? 0 : 2); trial++) {
+  const e = cell(); run(e, 3 * 3600, typing);
+  const s = e.getSummary();
+  console.log(`trial ${trial}: start ${s.firstGenome} → pop ${s.population}, gen ${s.generation}, species ${s.speciesAlive.length}, longest ${s.longest}`);
+  for (const sp of s.speciesAlive.sort((a, b) => b.count - a.count).slice(0, 3)) console.log(`   ${sp.name} ×${sp.count}: ${sp.diet.label}`);
+  assert.ok(s.population >= 1);
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).serialize(), snap);
+}
+if (!QUICK) console.log('long runs took', ((Date.now() - t0) / 1000).toFixed(1), 's');
+console.log(QUICK ? 'PASS (quick: the long evolutionary runs were skipped; run npm test for all of them)' : 'PASS');
