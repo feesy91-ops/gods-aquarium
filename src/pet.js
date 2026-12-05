@@ -924,7 +924,6 @@
     const b = boardFor(m);
     if (cam.z * dpr <= BOARD_CACHE_SCALE * 1.7) { ctx.imageSmoothingEnabled = true; ctx.drawImage(boardCache(b), 0, 0, W, H); }
     else paintBoard(ctx, [cam.x - viewW() / 2, cam.y - viewH() / 2, cam.x + viewW() / 2, cam.y + viewH() / 2], 7 / cam.z);
-    drawPowerWaves(t, b);
   }
   // When a part is found, power runs out through its circuits from where the first creature came in.
   let powerWaves = [], knownFound = null;
@@ -942,20 +941,22 @@
   function drawPowerWaves(t, b) {
     if (!powerWaves.length) return;
     const ink = boardInk();
+    // (Drawn above the fog, so the current is seen running out through the still-dark part as it wakes.)
     powerWaves = powerWaves.filter(w => t - w.t0 < 7);
+    const px = 1 / cam.z;
     for (const w of powerWaves) {
-      const age = t - w.t0, R = 200 + age * 1150, band = 600, a = Math.pow(1 - age / 7, 1.5), z = w.z;
+      const age = t - w.t0, R = 200 + age * 950, band = 700, a = Math.pow(1 - age / 7, 1.3), z = w.z;
       if (!rectVisible(z)) continue;
       ctx.save();
       ctx.beginPath(); ctx.rect(z.x, z.y, z.w, z.h); ctx.clip();
       ctx.beginPath(); ctx.arc(w.x, w.y, R, 0, 6.2832); ctx.arc(w.x, w.y, Math.max(1, R - band), 0, 6.2832, true); ctx.clip();
-      ctx.fillStyle = `rgba(${ink.glow},${.05 * a})`; ctx.fillRect(z.x, z.y, z.w, z.h);
+      ctx.fillStyle = `rgba(${ink.glow},${.07 * a})`; ctx.fillRect(z.x, z.y, z.w, z.h);
       for (const gr of b.groups) {
         if (gr.z !== w.k) continue;
-        for (const lw of [3, 4, 6, 12]) if (gr.p['t' + lw]) { ctx.strokeStyle = `rgba(${ink.glow},${.55 * a})`; ctx.lineWidth = lw + 3; ctx.stroke(gr.p['t' + lw]); }
-        if (gr.p.via) { ctx.strokeStyle = `rgba(${ink.glow},${.6 * a})`; ctx.lineWidth = 4; ctx.stroke(gr.p.via); }
-        if (gr.p.pad) { ctx.fillStyle = `rgba(${ink.glow},${.5 * a})`; ctx.fill(gr.p.pad); }
-        if (gr.p.edge) { ctx.strokeStyle = `rgba(${ink.glow},${.35 * a})`; ctx.lineWidth = 3; ctx.stroke(gr.p.edge); }
+        for (const lw of [3, 4, 6, 12]) if (gr.p['t' + lw]) { ctx.strokeStyle = `rgba(${ink.glow},${.75 * a})`; ctx.lineWidth = Math.max(lw + 4, 2.2 * px); ctx.stroke(gr.p['t' + lw]); }
+        if (gr.p.via) { ctx.strokeStyle = `rgba(${ink.glow},${.75 * a})`; ctx.lineWidth = Math.max(4, 1.6 * px); ctx.stroke(gr.p.via); }
+        if (gr.p.pad) { ctx.fillStyle = `rgba(${ink.glow},${.65 * a})`; ctx.fill(gr.p.pad); }
+        if (gr.p.edge) { ctx.strokeStyle = `rgba(${ink.glow},${.5 * a})`; ctx.lineWidth = Math.max(3, 1.4 * px); ctx.stroke(gr.p.edge); }
       }
       ctx.restore();
     }
@@ -1437,7 +1438,7 @@
       ctx.strokeStyle = e.type === 'spark' ? `hsla(${e.hue + 60},90%,85%,${(1 - f) * .6})` : `hsla(${e.hue},60%,81%,${(1 - f) * .28})`;
       ctx.lineWidth = 1.2 * px; ctx.beginPath(); ctx.arc(e.x, e.y, r, 0, 6.28); ctx.stroke();
     }
-    drawFog(); drawMapLabels();
+    drawFog(); if (engine.map && board && board.map === engine.map) drawPowerWaves(t, board); drawMapLabels();
     const stage = shownStage += (engine.getStage().value - shownStage) * .03;
     for (const c of engine.creatures) {
       if (!visible(c.x, c.y, 80)) continue;
@@ -1782,6 +1783,6 @@
       lastFrame = now; draw(); lastDrawn = performance.now();
     };
     requestAnimationFrame(frame);
-    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); }
+    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; } }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); }
   })();
 })();
