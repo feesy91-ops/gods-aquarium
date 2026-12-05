@@ -6,7 +6,7 @@
 
 [中文](README.md) · [Download the desktop app](../../releases) · [Contributing](CONTRIBUTING.en.md) · [Design notes (Chinese)](docs/设计记录.md)
 
-![The observatory: a world 45 minutes old, swimming over the circuit board of the computer it lives on](docs/images/overview.jpg)
+![Dropping in the first byte → it draws in the letters you type → a tank full of life → creatures swim into the GPU and a current lights it up](docs/images/demo.gif)
 
 While you type and click as usual, now and then a grain of food drops into the water. The creatures eat, divide, and occasionally make mistakes when they copy their genes, so over the generations they evolve different bodies, different ways of living and different species. The tank grows its terrain from your computer's configuration: the CPU is a field of hot springs, memory is the sea, the GPU is a sunlit shallow, each disk is a river, each network adapter a strait — and how busy the computer is becomes their weather.
 
@@ -15,6 +15,8 @@ While you type and click as usual, now and then a grain of food drops into the w
 *The interface is in Chinese for now; translations are very welcome.*
 
 ## Screenshots
+
+![The observatory: a world 45 minutes old, swimming over the circuit board of the computer it lives on](docs/images/overview.jpg)
 
 **Starting**: a short introduction → drop in the first byte (it is the founder's entire genome) → the character sinks, dissolves into its 8 bits, and wakes up.
 
