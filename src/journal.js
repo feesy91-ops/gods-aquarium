@@ -72,6 +72,7 @@
       tree.append(row, dnaNode(a.genome, true));
     }
 
+    renderStory();
     const events = $('events'); events.replaceChildren();
     const list = el('ol', 'events');
     for (const e of snap.history.slice().reverse()) {
@@ -81,6 +82,33 @@
     events.append(list);
   }
 
+  /** Chronicle and stills (0.18): the turns in the branches' story, and what the camera saw at the big moments.
+   *  Rebuilt only when something new arrives (the stills are images; no need to redraw them every 1.5 s). */
+  let storyKey = '';
+  const clock = sec => { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? `第 ${h} 小时 ${m} 分` : `第 ${m} 分钟`; };
+  function renderStory() {
+    const ch = snap.chronicle || [], hs = snap.highlights || [];
+    const key = ch.length + ':' + (ch.length ? ch[ch.length - 1].time : 0) + ':' + hs.length + ':' + (hs.length ? hs[hs.length - 1].t : 0);
+    if (key === storyKey) return; storyKey = key;
+    const box = $('story'); box.replaceChildren();
+    if (!ch.length && !hs.length) { box.append(el('p', 'empty', '还没有可写的事。等它们开枝散叶：谁取代了谁成了最大的一支，谁游去了新的地方，谁绝了后，谁又从几只活成了一大群，都会记在这里；镜头在那些时刻拍下的画面也会留在这里。')); return; }
+    if (hs.length) {
+      box.append(el('h2', 'sec', '镜头拍下的瞬间'));
+      const grid = el('div', 'shots');
+      for (const h of hs.slice().reverse()) {
+        const fig = el('figure'), im = document.createElement('img'); im.src = h.img; im.alt = h.text; im.loading = 'lazy';
+        const cap = el('figcaption'); cap.append(el('b', '', h.kind + ' · ' + clock(h.t)), el('span', '', h.text));
+        fig.append(im, cap); grid.append(fig);
+      }
+      box.append(grid);
+    }
+    if (ch.length) {
+      box.append(el('h2', 'sec', '鱼缸纪事'));
+      const list = el('ol', 'events');
+      for (const c of ch.slice().reverse()) { const li = el('li'); li.append(el('p', '', c.text), el('time', '', clock(c.time))); list.append(li); }
+      box.append(list);
+    }
+  }
   if (window.bitlingHost) window.bitlingHost.onSnapshot(s => { snap = s; render(); });
   else if (window.opener && window.opener.bitlingDebug) {
     const pull = () => { try { snap = window.opener.bitlingDebug.snapshot(); render(); } catch {} };

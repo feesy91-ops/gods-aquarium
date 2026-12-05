@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
   <title>Bitling · 饲养手记</title>
   <link rel="stylesheet" href="journal.css">
   <script src="journal.js" defer></script>
@@ -18,12 +18,14 @@
     <button data-tab="living" class="active">眼前的生命</button>
     <button data-tab="species">物种</button>
     <button data-tab="tree">族谱</button>
+    <button data-tab="story">纪事与瞬间</button>
     <button data-tab="events">留下的小事</button>
   </nav>
   <main>
     <section id="living" class="tab active"></section>
     <section id="species" class="tab"></section>
     <section id="tree" class="tab"></section>
+    <section id="story" class="tab"></section>
     <section id="events" class="tab"></section>
   </main>
   <footer>每一只的全部遗传信息就是那串 A C G T。三个碱基读成一条指令，遇到 TAA、TAG、TGA 就停下——和真实生物用的是同一组终止密码子。分裂时 DNA 要复制一遍，偶尔会出错；有用的错留下来，没用的随它们一起化成光尘。你打字的节奏和种类，就是它们的环境：字母慢慢沉，数字落得快，空格浮在水面，符号四处漂。</footer>

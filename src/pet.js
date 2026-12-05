@@ -18,7 +18,7 @@
   const LETTERS = 'abcdefghijklmnopqrstuvwxyz', SYMBOLS = '.,;:-+=/*';
   const PORTHOLE_ZOOM = 0.6;
 
-  let engine = null, history = [], popHistory = [], speed = 1, globalFeed = true;
+  let engine = null, history = [], popHistory = [], highlights = [], speed = 1, globalFeed = true;
   let tank = { id: 'preview', name: WEB ? '我的鱼缸' : '预览缸', universe: new URLSearchParams(location.search).get('universe') || 'carbon' };
   let view = { visible: true, locked: false, away: false, journal: false }, pointerInside = false, interactUntil = 0;
   const isDigital = () => engine && engine.universe === 'digital';
@@ -54,7 +54,7 @@
   const LOCAL_KEY = 'bitling.desktop.preview';
   function packSave() {
     return JSON.stringify({ format: 'bitling-aquarium', version: 4, savedAt: new Date().toISOString(), engine: engine.serialize(),
-      history, popHistory, view: { followId, adopted: focus.mode === 'creature', portholeZoom, focus: { ...focus } } });
+      history, popHistory, highlights, view: { followId, adopted: focus.mode === 'creature', portholeZoom, focus: { ...focus } } });
   }
   function parseSave(text) {
     const data = JSON.parse(text);
@@ -65,7 +65,11 @@
     const pops = Array.isArray(data.popHistory) ? data.popHistory.slice(-720).filter(p => p && Number.isFinite(p.t) && Number.isFinite(p.n) && Array.isArray(p.s))
       .map(p => ({ t: p.t, n: p.n, s: p.s.filter(x => Array.isArray(x) && Number.isInteger(x[0]) && Number.isInteger(x[1])).slice(0, 9) })) : [];
     const v = data.view && typeof data.view === 'object' ? data.view : {};
-    return { engine: restored, history: hist, popHistory: pops,
+    // Highlights (0.18): small JPEG stills the camera took at big moments. Only well-formed ones come back.
+    const shots = Array.isArray(data.highlights) ? data.highlights.slice(-MAX_HIGHLIGHTS).filter(h => h && typeof h.img === 'string' && h.img.startsWith('data:image/jpeg;base64,') && h.img.length < 90000
+      && typeof h.text === 'string' && h.text.length < 300 && Number.isFinite(h.t)).map(h => ({ t: h.t, date: typeof h.date === 'string' ? h.date.slice(0, 40) : '', kind: String(h.kind || '').slice(0, 20),
+      text: h.text, species: Number.isInteger(h.species) ? h.species : null, img: h.img })) : [];
+    return { engine: restored, history: hist, popHistory: pops, highlights: shots,
       view: { followId: Number.isInteger(v.followId) ? v.followId : null, portholeZoom: Number.isFinite(v.portholeZoom) ? clamp(v.portholeZoom, 0.3, 1.4) : PORTHOLE_ZOOM, focus: focusFrom(v) } };
   }
   /** (Saves before 0.14 had only "adopted": a creature you picked yourself. Everything else now goes to the director.) */
@@ -77,7 +81,7 @@
     return { mode: v.adopted === true ? 'creature' : 'auto', species: null };
   }
   function adoptLoaded(got) {
-    engine = got.engine; history = got.history; popHistory = got.popHistory;
+    engine = got.engine; history = got.history; popHistory = got.popHistory; highlights = got.highlights || []; pendingShot = null;
     followId = got.view.followId; focus = got.view.focus; portholeZoom = got.view.portholeZoom; director.shot = null; director.refreshAt = 0;
     trails.clear();
   }
@@ -399,6 +403,7 @@
       const sp = engine.species[engine.species.length - 1], m = c || (sp && engine.creatures.find(x => x.species === sp.id));
       if (m) cut = { kind: 'event', who: m.id, species: m.species, why: '一个新物种刚刚分出来', label: ev.text, rank: 3, hold: 16 };
     } else if (ev.type === 'milestone' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '一个“第一次”', label: ev.text, rank: 3, hold: 14 };
+    else if (ev.type === 'story' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '鱼缸纪事', label: ev.text, rank: 3, hold: 15 };
     else if (ev.type === 'predation' && c && renderTime - director.lastHunt > 150) { director.lastHunt = renderTime; cut = { kind: 'event', who: c.id, species: c.species, why: '捕食现场', label: ev.text, rank: 2, hold: 12 }; }
     if (cut && (!director.pending || cut.rank >= director.pending.rank)) { director.pending = cut; director.refreshAt = 0; }
   }
@@ -439,12 +444,34 @@
     }
     if (shot !== director.shot) {
       director.lastShown.set(shot.species, engine.time);
+      if (shot.kind === 'event' && shot.rank >= 3) queueHighlight(shot.why, shot.label || shot.why, shot.species); // (a big moment, now on screen)
       // A far cut goes through a short dip to dark instead of a long pan across the board.
       if (target && !force && Math.hypot(target.x - cam.x, target.y - cam.y) * cam.z > Math.max(width, height) * 1.2) { director.fade = 1; cam.x = target.x; cam.y = target.y; }
       if (mode === 'observatory') renderPanel(true);
     }
     director.shot = shot; director.target = target || director.target;
     return director.target;
+  }
+  /* ---------------- highlights: stills of big moments ----------------
+   * When the camera lands on a big moment (a new species, a first, a turn in the chronicle) a small JPEG of what is on
+   * screen is kept, about 1.6 s later so the scene has settled. The last MAX_HIGHLIGHTS are saved with the tank. */
+  const MAX_HIGHLIGHTS = 20;
+  let pendingShot = null;
+  function queueHighlight(why, text, species) {
+    if (pendingShot || !engine) return;
+    pendingShot = { at: renderTime + 1.6, why, text: String(text).slice(0, 200), species: Number.isInteger(species) ? species : null, t: engine.time };
+  }
+  function takeHighlight() {
+    const p = pendingShot; pendingShot = null;
+    if (!p || document.hidden || !canvas.width) return;
+    // Only the water you can see: in the observatory the panel covers the right-hand side.
+    const visW = mode === 'observatory' ? Math.max(200, width - 320) : width, sw = Math.round(canvas.width * visW / width);
+    const w = 320, h = Math.round(w * canvas.height / sw), off = document.createElement('canvas'); off.width = w; off.height = h;
+    let img; try { off.getContext('2d').drawImage(canvas, 0, 0, sw, canvas.height, 0, 0, w, h); img = off.toDataURL('image/jpeg', 0.7); } catch { return; }
+    if (!img.startsWith('data:image/jpeg') || img.length >= 90000) return;
+    highlights.push({ t: p.t, date: new Date().toISOString(), kind: p.why, text: p.text, species: p.species, img });
+    if (highlights.length > MAX_HIGHLIGHTS) highlights.shift();
+    if (mode === 'observatory') renderPanel(true);
   }
   /** Hand the camera to a branch, a creature, or the director. */
   function watchSpecies(id) { focus = { mode: 'species', species: id }; freeCam = false; director.shot = null; director.refreshAt = 0; pickedId = null; syncButtons(); renderPanel(true); save(); }
@@ -460,10 +487,14 @@
     const n = $('notice'); n.textContent = text; n.classList.add('visible');
     clearTimeout(noticeTimer); noticeTimer = setTimeout(() => n.classList.remove('visible'), ms);
   }
-  const GLOBAL_EVENTS = new Set(['law', 'power', 'stage', 'species', 'longer', 'spore', 'first-feed', 'terrain', 'milestone']);
+  const GLOBAL_EVENTS = new Set(['law', 'power', 'stage', 'species', 'longer', 'spore', 'first-feed', 'terrain', 'milestone', 'story']);
   function collectEvents(announce = true) {
     for (const ev of engine.drainEvents()) {
       if (announce) considerCut(ev);
+      if (announce && focus.mode !== 'auto' && ['species', 'milestone', 'story'].includes(ev.type)) {
+        const c = engine.creatureById(ev.who);
+        if (c && visible(c.x, c.y, 0)) queueHighlight(ev.type === 'story' ? '鱼缸纪事' : ev.type === 'species' ? '一个新物种刚刚分出来' : '一个“第一次”', ev.text, c.species);
+      }
       if (ev.type === 'stasis') { // the tank has been quiet for a long time: nudge the god (see the engine's stasis)
         history.push({ type: ev.type, text: ev.text, time: ev.time, date: new Date().toISOString() }); if (history.length > 150) history.shift();
         if (announce) onStasis(ev);
@@ -523,6 +554,28 @@
     }
     if (key === 'light' && engine.map) { const z = engine.map.zones.find(z => z.kind === 'gpu' && engine.isFound('gpu', z.index)); if (z) lookAt(z.x + z.w / 2, z.y + z.h / 2, 0.4); }
     selectTool(key);
+  }
+  /** The observatory's chronicle card: the last few turns of the story and the last few stills. */
+  let chronicleKey = '';
+  function renderChronicle() {
+    const card = $('chronicleCard'), key = engine.chronicle.length + ':' + (engine.chronicle.length ? engine.chronicle[engine.chronicle.length - 1].time : 0) + ':' + highlights.length + ':' + (highlights.length ? highlights[highlights.length - 1].t : 0) + ':' + Math.floor(engine.time / 60);
+    if (key === chronicleKey) return; chronicleKey = key;
+    card.replaceChildren();
+    const h = el('h3', '', '鱼缸纪事'); h.append(el('small', '', '族群的起落，和镜头拍下的瞬间')); card.append(h);
+    if (highlights.length) {
+      const strip = el('div', 'shots');
+      for (const s of highlights.slice(-3).reverse()) {
+        const fig = el('figure'), im = document.createElement('img'); im.src = s.img; im.alt = s.text; im.title = s.text + '（' + worldClock(s.t) + '）';
+        fig.append(im, el('figcaption', '', worldClock(s.t))); fig.addEventListener('click', openJournal); strip.append(fig);
+      }
+      card.append(strip);
+    }
+    const items = engine.chronicle.slice(-4).reverse();
+    if (!items.length && !highlights.length) { card.append(el('p', 'meta', '还没有可写的事。等它们开枝散叶，谁取代了谁、谁游去了哪里，都会记在这里。')); return; }
+    const ol = el('ol', 'godlog');
+    for (const c of items) { const li = el('li'); li.append(el('span', '', dur(Math.max(0, engine.time - c.time)) + '前'), document.createTextNode(c.text)); ol.append(li); }
+    card.append(ol);
+    if (engine.chronicle.length > 4 || highlights.length > 3) { const more = el('button', 'adopt', '在手记里看全部'); more.addEventListener('click', openJournal); card.append(more); }
   }
   function renderStasis() {
     const card = $('stasisCard'); card.replaceChildren();
@@ -1805,6 +1858,7 @@
     const now = performance.now(); if (!force && now - lastPanel < 1000) return; lastPanel = now;
     focusCard($('starCard'));
     renderStasis();
+    renderChronicle();
     const pick = engine.creatureById(pickedId), same = pick && focus.mode === 'creature' && pick.id === followId;
     $('pickCard').hidden = !pick || same;
     if (pick && !same) creatureCard($('pickCard'), pick, '你点选的这一只', false);
@@ -2062,7 +2116,8 @@
     const ancestry = engine.ancestry.slice(-80).map(a => ({ ...a, program: prog(a.genome), speciesName: (engine.speciesOf(a.species) || {}).name || '已消失的物种', hue: speciesHue(a.species) }));
     const dietBy = new Map(s.speciesAlive.map(a => [a.id, isDigital() ? a.diet.label.replace('浮游猎手', '算力猎手').replace('随波吸收', '随流吸收').replace(/浮游生物/g, '算力包') : a.diet.label]));
     const species = engine.species.slice(-60).map(sp => ({ ...sp, program: prog(sp.founder), diet: dietBy.get(sp.id) || null, parentName: sp.parent ? (engine.speciesOf(sp.parent) || {}).name || '更早的物种' : null }));
-    return { summary: s, living, ancestry, species, history: history.slice(-80), time: engine.time, stasis: engine.stasisReport() };
+    return { summary: s, living, ancestry, species, history: history.slice(-80), time: engine.time, stasis: engine.stasisReport(),
+      chronicle: engine.chronicle.slice(-120), highlights: highlights.map(h => ({ ...h, speciesName: h.species ? (engine.speciesOf(h.species) || {}).name || null : null })) };
   }
 
   /* ---------------- start ---------------- */
@@ -2118,6 +2173,7 @@
       // A frame that comes more than a second late means the page was stuck: note it for the diagnostic log.
       if (now - lastDrawn > 1000 && host && host.diag && slowFrames++ < 20) host.diag('stall', { ms: Math.round(now - lastDrawn), mode });
       lastFrame = now; draw(); lastDrawn = performance.now();
+      if (pendingShot && renderTime >= pendingShot.at) takeHighlight();
     };
     requestAnimationFrame(frame);
     if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; }, watchSpecies, watchAuto, director, cam, stasisAction }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); Object.defineProperty(window.bitlingDebug, 'focus', { get: () => focus }); }

@@ -18,7 +18,13 @@
 })(typeof window !== 'undefined' ? window : globalThis, function () {
   'use strict';
 
-  const MAX_ATLAS = 400, MAX_RECORDS = 200;
+  const MAX_ATLAS = 400, MAX_RECORDS = 200, MAX_CHRONICLE = 200;
+  // The chronicle (0.18): turns in the story of the branches, written as they happen — who took over, who moved where,
+  // who died out after a long run, who came back from the brink, who started living on whom, how long a line has lasted.
+  const PLACE_NAMES = { cpu: '核心温泉', gpu: 'GPU 浅滩', disk: '硬盘水道', net: '网络海峡', mem: '内存之海', dead: '死水' };
+  const LINE_AGES = [3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600, 48 * 3600];
+  const freshStory = () => ({ leader: null, since: 0, low: [], went: [], aged: 0, lastAt: -1e9, primed: false });
+  const span = sec => { sec = Math.round(sec); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? (m ? `${h} 小时 ${m} 分钟` : `${h} 小时`) : `${Math.max(1, m)} 分钟`; };
   const FOG = 150, FOG_COLS = Math.ceil(7200 / FOG), FOG_ROWS = Math.ceil(4500 / FOG); // the explored-water grid (one cell = 150 px)
   const LINEAGE_RE = /^[^\u0000-\u001f<>"'`\\]{1,12}$/; // a name for the first lineage: up to 12 characters, nothing that could be markup
   const W = 7200, H = 4500, MAX_CREATURES = 600, MAX_FOOD = 3000, AMBIENT_CAP = 2250, MAX_ANCESTRY = 600, MAX_SPECIES = 300;
@@ -89,7 +95,7 @@
     barrier: { name: '隔离', cooldown: 300 }   // { x1, y1, x2, y2 }: a temporary wall for 30 minutes
   };
   const SOURCE_RE = /^(user|agent:[A-Za-z0-9_.\-]{1,40})$/;
-  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation', 'stasis'];
+  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation', 'stasis', 'story'];
 
   /* ---------- the genetic code ----------
    * The first two bases of a codon pick one of 16 families; in most families the third base is silent
@@ -469,6 +475,7 @@
     constructor(savedState = null, options = {}) {
       this.creatures = []; this.food = []; this.effects = []; this.ancestry = []; this.species = [];
       this.atlas = []; this.records = []; this._censusAt = 0;
+      this.chronicle = []; this.story = freshStory(); this._lastDeath = new Map();
       this._events = []; this._disturbances = []; this._bodies = new Map(); this.vents = []; this.spawnAcc = 0;
       this.map = null; this.netAcc = 0; this.loads = { cores: [], gpus: [], disks: [], nets: [] }; this._heat = null; this._heatAt = -1e9;
       this.explored = new Uint8Array(FOG_COLS * FOG_ROWS); this.discovered = []; this._exploreAt = 0;
@@ -579,7 +586,7 @@
         S.notable = [...bySp].filter(([, e]) => e.n >= big).map(([id]) => id).slice(0, 400); return;
       }
       let why = null;
-      const rec = this.records.filter(r => r.time > S.seen && !r.before).pop();
+      const rec = this.records.filter(r => r.time > S.seen && !r.before).pop() || this.chronicle.filter(r => r.time > S.seen).pop();
       if (rec) why = rec.text.replace(/。$/, '');
       const act = [...this.godLog, ...this.lawLog].filter(g => g.time > S.seen).pop();
       if (act) why = (act.source === 'user' ? '你' : act.source.replace(/^agent:/, '')) + (act.power ? '用了「' + POWERS[act.power].name + '」' : '改了定律「' + LAWS[act.law].name + '」');
@@ -615,6 +622,74 @@
       return { quiet: this.time - S.since, since: S.since, why: S.why, alerts: S.alerts, threshold: STASIS_ALERT, nextAt: S.since + S.next,
         suggestions: sug.slice(0, 3).map(([key, text]) => ({ key, text })) };
     }
+    /* ---------- the chronicle ---------- */
+    /** Write a turn of the story. Urgent ones (a takeover, a death, a comeback, a hunt) always; slower news at most once a minute. */
+    _tell(kind, text, species, who = null, urgent = false) {
+      if (!urgent && this.time - this.story.lastAt < 60) return false;
+      this.story.lastAt = this.time;
+      this.chronicle.push({ time: this.time, kind, text, species: species || null });
+      if (this.chronicle.length > MAX_CHRONICLE) this.chronicle.shift();
+      this._emit('story', text, who ? who.id : null, null, species ? [species, species] : null);
+      return true;
+    }
+    placeOf(x, y) {
+      if (!this.map) return '水里';
+      if (this.map.dead.some(d => (x - d.x) ** 2 + (y - d.y) ** 2 < d.r * d.r)) return '死水里';
+      if (this.map.reefs.some(r => (x - r.x) ** 2 + (y - r.y) ** 2 < (r.r + 90) ** 2)) return '暗礁边';
+      const z = this.zoneAt(x, y);
+      return z ? PLACE_NAMES[z.kind] : '两片水域之间';
+    }
+    _storyFall(a) {
+      const lived = this.time - a.born, last = this._lastDeath.get(a.id);
+      if (a.peak < 30 && !(lived >= 3600 && a.peak >= 10)) return;
+      const at = last && this.placeOf(last.x, last.y), where = last ? (last.eaten ? '，最后一只被吞掉了' : '，最后一只死在' + (/^[A-Za-z]/.test(at) ? ' ' : '') + at) : '';
+      this._tell('fall', `「${a.name}」这一支没有了：延续了 ${span(lived)}，最多时有 ${a.peak} 位${where}。`, a.id, null, true);
+      if (this.story.leader === a.id) this.story.leader = null;
+    }
+    _storyCensus(bySp) {
+      const T = this.story, pop = this.creatures.length, nm = id => '「' + ((this.speciesOf(id) || {}).name || '?') + '」';
+      if (!pop) return;
+      if (!T.primed) { // first look (a new world, or an older one just opened): what is here now is not news
+        T.primed = true;
+        for (const [id, e] of bySp) for (const r of Object.keys(e.inRegion)) T.went.push(id + ':' + r, '*:' + r);
+        let first = null; for (const id of bySp.keys()) { const sp = this.speciesOf(id); if (sp && (!first || sp.born < first.born)) first = sp; }
+        while (first && T.aged < LINE_AGES.length && this.time - first.born >= LINE_AGES[T.aged]) T.aged++;
+        return;
+      }
+      // Who is biggest now (a takeover needs a real lead, and the old leader to have held on a while)
+      let top = null, tn = 0, second = 0;
+      for (const [id, e] of bySp) { if (e.n > tn) { second = tn; tn = e.n; top = id; } else if (e.n > second) second = e.n; }
+      if (T.leader === null || !bySp.has(T.leader)) { if (tn >= 20) { T.leader = top; T.since = this.time; } }
+      else if (top !== T.leader && tn >= 30 && tn >= (bySp.get(T.leader).n) * 1.15) {
+        const held = this.time - T.since, old = T.leader;
+        T.leader = top; T.since = this.time;
+        if (held >= 600) this._tell('leader', `${nm(top)}取代${nm(old)}，成了鱼缸里最大的一支（${tn} 位）。${nm(old)}当了 ${span(held)}的老大。`, top, bySp.get(top).any, true);
+      }
+      for (const [id, e] of bySp) {
+        const sp = this.speciesOf(id); if (!sp) continue;
+        const age = this.time - sp.born, a = this.atlas.find(x => x.id === id);
+        // Brink and back
+        if (a && a.peak >= 20 && e.n <= 3 && !T.low.includes(id)) { T.low.push(id); if (T.low.length > 100) T.low.shift(); }
+        if (e.n >= 30 && T.low.includes(id)) { T.low.splice(T.low.indexOf(id), 1); this._tell('comeback', `${nm(id)}一度只剩几只，又重新繁盛起来（${e.n} 位）。`, id, e.any, true); }
+        // Moving into new water (not where it was born: regions seen in its first minute count as home)
+        for (const [r, n] of Object.entries(e.inRegion)) {
+          const key = id + ':' + r;
+          if (T.went.includes(key)) continue;
+          if (!T.went.includes('*:' + r)) { T.went.push('*:' + r, key); continue; } // (the first to get there at all: that is a discovery, already in the atlas)
+          if (age < 60 || r === 'mem' && age < 600) { T.went.push(key); continue; }
+          if (n >= 5 && e.n >= 10) {
+            if (this._tell('move', `${nm(id)}有一群游进了${/^[A-Za-z]/.test(PLACE_NAMES[r]) ? ' ' : ''}${PLACE_NAMES[r]}${r === 'dead' ? '，在那里住了下来' : ''}，这是这一支第一次到那里。`, id, this.creatures.find(c => c.species === id && (r === 'dead' ? true : (this.zoneAt(c.x, c.y) || {}).kind === r)) || e.any)) {
+              T.went.push(key); if (T.went.length > 400) T.went.shift();
+            }
+          }
+        }
+      }
+      // How long the oldest living line has lasted
+      let oldest = null; for (const id of bySp.keys()) { const sp = this.speciesOf(id); if (sp && (!oldest || sp.born < oldest.born)) oldest = sp; }
+      if (oldest && T.aged < LINE_AGES.length && this.time - oldest.born >= LINE_AGES[T.aged]) {
+        if (this._tell('age', `${nm(oldest.id)}已经延续了 ${span(LINE_AGES[T.aged])}，是现在活着的最古老的一支（${bySp.get(oldest.id).n} 位）。`, oldest.id, bySp.get(oldest.id).any)) T.aged++;
+      }
+    }
     _census() {
       const firstRun = this._censusAt < 0;
       this._censusAt = firstRun ? -1 : this.time;
@@ -623,15 +698,22 @@
       const once = (kind, test, text) => { if (this.records.some(r => r.kind === kind)) return; const c = this.creatures.find(test); if (c) this._record(kind, text(c), c.id, c.species); };
       for (const c of this.creatures) {
         let e = bySp.get(c.species);
-        if (!e) bySp.set(c.species, e = { n: 0, genomes: new Map(), regions: new Set(), income: {} });
+        if (!e) bySp.set(c.species, e = { n: 0, genomes: new Map(), regions: new Set(), income: {}, inRegion: {}, any: c });
         e.n++; e.genomes.set(c.genome, (e.genomes.get(c.genome) || 0) + 1);
         for (const k in c.income) e.income[k] = (e.income[k] || 0) + c.income[k];
-        if (this.map) { const z = this.zoneAt(c.x, c.y); if (z) e.regions.add(z.kind); if (this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r)) e.regions.add('dead'); }
+        if (this.map) {
+          const z = this.zoneAt(c.x, c.y), dead = this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r);
+          if (z) { e.regions.add(z.kind); e.inRegion[z.kind] = (e.inRegion[z.kind] || 0) + 1; }
+          if (dead) { e.regions.add('dead'); e.inRegion.dead = (e.inRegion.dead || 0) + 1; }
+        }
         maxGen = Math.max(maxGen, c.generation); maxBits = Math.max(maxBits, c.genome.length * C.bits);
       }
       for (const a of this.atlas) {
         const e = bySp.get(a.id);
-        if (!e) { if (a.died === null && (a.peak > 0 || firstRun)) a.died = this.time; continue; } // (peak 0: gone before the atlas began)
+        if (!e) {
+          if (a.died === null && (a.peak > 0 || firstRun)) { a.died = this.time; if (!firstRun) this._storyFall(a); }
+          continue;
+        } // (peak 0: gone before the atlas began)
         a.died = null;
         if (e.n > a.peak) { // a new high: remember what the species looked like then
           a.peak = e.n; a.peakAt = this.time;
@@ -667,6 +749,7 @@
       once('diet-photon', c => share(c, 'photon') > 0.4, c => `第一个追着光过活的生命：${nm(c)}。`);
       once('diet-dust', c => share(c, 'dust') > 0.3, c => `第一个靠吃光尘过活的生命：${nm(c)}。`);
       once('diet-prey', c => share(c, 'prey') > 0.3, c => `第一个以捕食为生的生命：${nm(c)}。`);
+      if (!firstRun) this._storyCensus(bySp);
       this._stasisCheck(bySp);
       if (this.map) {
         once('dead-water', c => this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r), c => `第一次有生命游进了死水：${nm(c)}。`);
@@ -923,6 +1006,7 @@
       if (this.map && this.map.fingerprint === m.fingerprint) return { ok: true, changed: false };
       const first = !this.map, keep = new Set(this.discovered);
       this.map = m; this._heatAt = -1e9; this._gapCache = null;
+      if (this.story) this.story.primed = false; // (new terrain: where everyone now stands is the new baseline, not a migration)
       // Exploration. A brand-new world knows only the memory sea; an older world also knows wherever its creatures
       // already are (those finds are history, not news). A changed computer keeps the parts that still exist.
       const fresh = this.time < 5 && this.creatures.length <= 1;
@@ -1268,7 +1352,7 @@
       o.devoured = c.id;
       this.predations++;
       const key = this.foodWeb.find(w => w[0] === c.species && w[1] === o.species);
-      if (key) { key[2]++; key[4] = this.time; }
+      if (key) { key[2]++; key[4] = this.time; if (key[2] === 12 && c.species !== o.species) this._tell('prey', `「${(this.speciesOf(c.species) || {}).name || '?'}」开始以「${(this.speciesOf(o.species) || {}).name || '?'}」为食：已经吞下了 12 只。`, c.species, c, true); }
       else {
         this.foodWeb.push([c.species, o.species, 1, this.time, this.time]);
         if (this.foodWeb.length > MAX_FOODWEB) { this.foodWeb.sort((a, b) => b[2] - a[2]); this.foodWeb.length = MAX_FOODWEB; }
@@ -1650,6 +1734,7 @@
       this.deaths++;
       const eaten = cause === 'eaten'; delete c.devoured;
       this.ancestry.push({ id: c.id, parentId: c.parentId, species: c.species, genome: c.genome, generation: c.generation, born: c.born, died: this.time, eaten: c.eaten, children: c.children });
+      this._lastDeath.set(c.species, { x: c.x, y: c.y, eaten });
       if (this.ancestry.length > MAX_ANCESTRY) this.ancestry.shift();
       const hue = (this.speciesOf(c.species) || { hue: 168 }).hue;
       this._effect('dust', c.x, c.y, hue, 5);
@@ -1695,7 +1780,7 @@
 
     serialize() {
       return {
-        version: 11, stasis: this.stasis, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
+        version: 12, chronicle: this.chronicle, story: this.story, stasis: this.stasis, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
         totalFed: this.totalFed, deaths: this.deaths, mutations: this.mutations, transfers: this.transfers, nurture: this.nurture,
         vents: this.vents.map(v => ({ ...v })), spawnAcc: this.spawnAcc, photonAcc: this.photonAcc, cooldowns: { ...this.cooldowns },
         laws: { ...this.laws }, lawLog: this.lawLog.map(l => ({ ...l })),
@@ -1722,9 +1807,9 @@
         const err = new Error('这是旧版（v' + s.version + '）的存档，新版的生命从一个字节重新开始。旧存档会被原样保留。');
         err.oldVersion = s.version; throw err;
       }
-      object(s, '根节点', ['version', 'stasis', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
+      object(s, '根节点', ['version', 'chronicle', 'story', 'stasis', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
         'firstFeed', 'firstGenome', 'longest', 'creatures', 'food', 'effects', 'disturbances', 'events', 'ancestry', 'species']);
-      if (![5, 6, 7, 8, 9, 10, 11].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
+      if (![5, 6, 7, 8, 9, 10, 11, 12].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
       // 0.8 saves (version 5) were all carbon worlds.
       this.universe = s.version === 5 ? 'carbon' : oneOf(s.universe, Object.keys(UNIVERSES), '宇宙类型');
       // 0.11 (version 7) worlds may live on a map of their computer.
@@ -1755,6 +1840,18 @@
       this._rng = number(s.rng, '随机状态', 1, 0xffffffff, true);
       this.time = number(s.time, '经过时间', 0, 1e10);
       this.stasis = freshStasis(this.time); // (older worlds: the quiet clock starts when they are opened)
+      this.chronicle = []; this.story = freshStory(); this._lastDeath = new Map();
+      if (s.version >= 12) {
+        this.chronicle = array(s.chronicle, '纪事', 0, MAX_CHRONICLE).map(raw => {
+          const c = object(raw, '纪事', ['time', 'kind', 'text', 'species']);
+          return { time: number(c.time, '纪事时间', 0, this.time + 0.001), kind: oneOf(c.kind, ['leader', 'move', 'fall', 'comeback', 'prey', 'age'], '纪事种类'),
+            text: text(c.text, '纪事文字', 300), species: c.species === null ? null : number(c.species, '纪事物种', 1, 1e9, true) };
+        });
+        const t = object(s.story, '纪事状态', ['leader', 'since', 'low', 'went', 'aged', 'lastAt', 'primed']), ids = (v, n) => array(v, '纪事状态', 0, n);
+        this.story = { leader: t.leader === null ? null : number(t.leader, '纪事状态', 1, 1e9, true), since: number(t.since, '纪事状态', 0, this.time + 0.001),
+          low: ids(t.low, 100).map(v => number(v, '纪事状态', 1, 1e9, true)), went: ids(t.went, 400).map(v => text(v, '纪事状态', 24)),
+          aged: number(t.aged, '纪事状态', 0, LINE_AGES.length, true), lastAt: number(t.lastAt, '纪事状态', -1e9, this.time + 0.001), primed: bool(t.primed, '纪事状态') };
+      }
       if (s.version >= 11) {
         const t = object(s.stasis, '平静记录', ['since', 'why', 'notable', 'shares', 'longest', 'seen', 'alerts', 'next', 'primed']);
         this.stasis = { since: number(t.since, '平静记录', 0, this.time + 0.001), why: text(t.why, '平静记录', 200, true),
@@ -1911,7 +2008,7 @@
   const SOURCE_NAMES = { plankton: '浮游生物', photon: '光子', dust: '光尘', flesh: '同伴', prey: '猎物', care: '你喂的' };
 
   Object.assign(BitlingEngine, {
-    WIDTH: W, HEIGHT: H, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, LAW_PRESETS, SOURCE_NAMES, UNIVERSES, CODES,
+    WIDTH: W, HEIGHT: H, PLACE_NAMES, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, LAW_PRESETS, SOURCE_NAMES, UNIVERSES, CODES,
     translate, translateCodon, decode, describeProgram, bodyOf, byteOf, basesToByte, matchOf, editDistance, stageOf, dietOf, hex,
     buildMap, normalizeProfile, describeMap, MEDIA_NAMES, FOG, FOG_COLS, FOG_ROWS, TIDE_PERIOD, TIDE_REACH
   });

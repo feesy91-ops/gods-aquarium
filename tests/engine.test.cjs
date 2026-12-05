@@ -211,7 +211,7 @@ if (!QUICK) {
     for (let i = 0; i < 6; i++) e.nurtureBy(5);
     run(e, 600, typing);
     const snap = JSON.parse(JSON.stringify(e.serialize()));
-    assert.equal(snap.version, 11); assert.equal(snap.universe, u);
+    assert.equal(snap.version, 12); assert.equal(snap.universe, u);
     const back = new E(snap); assert.equal(back.universe, u); assert.deepEqual(back.serialize(), snap);
   }
   // 0.8 saves (version 5) had no universe field and were all carbon.
@@ -345,7 +345,7 @@ if (!QUICK) {
   const photons = e.food.filter(f => f.kind === 'photon');
   assert.ok(photons.length > 10 && photons.every(f => f.y < g.y + g.h + 600), 'light stays near the shallows');
   // Saved with the world; older saves have no map; null takes it away.
-  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 11);
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 12);
   const back = new E(snap); assert.equal(back.map.fingerprint, m.fingerprint); assert.deepEqual(back.serialize(), snap);
   const v6 = JSON.parse(JSON.stringify(cell().serialize())); v6.version = 6; delete v6.map; delete v6.netAcc;
   assert.equal(new E(v6).map, null);
@@ -380,7 +380,7 @@ if (!QUICK) {
   const top = e.atlas.slice().sort((x, y) => y.peak - x.peak)[0];
   assert.ok(top.peak > 0 && top.face.length > 0 && top.regions.length === 0, 'no map, so no regions');
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 11); assert.equal(snap.lineage, '七');
+  assert.equal(snap.version, 12); assert.equal(snap.lineage, '七');
   assert.deepEqual(new E(snap).serialize(), snap);
   // An older world opens its atlas without pretending its old firsts are news.
   const old = JSON.parse(JSON.stringify(e.serialize())); old.version = 7; delete old.atlas; delete old.records; delete old.censusAt; delete old.lineage;
@@ -504,8 +504,8 @@ if (!QUICK) {
   // Saved and restored exactly, prey in the belly included; and a v9 save (no prey income, no food web) still opens.
   e.spawnAcc = 0; // (isolate() switched ambient food off with a value no save would hold)
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 11); assert.deepEqual(new E(snap).serialize(), snap);
-  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb; delete v9.stasis;
+  assert.equal(snap.version, 12); assert.deepEqual(new E(snap).serialize(), snap);
+  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb; delete v9.stasis; delete v9.chronicle; delete v9.story;
   for (const k of v9.creatures) { delete k.income.prey; k.held = k.held.filter(h => h.kind !== 'prey'); }
   v9.events = v9.events.filter(x => !x.sp);
   const old = new E(v9); assert.equal(old.predations, 0); assert.equal(old.creatures[0].income.prey, 0);
@@ -539,7 +539,7 @@ if (!QUICK) {
   assert.ok(r.suggestions.some(x => x.key === 'law:predation'), 'predation is off, so it is one of the ideas');
   // Saved and restored with the clock; an older save starts the clock when it is opened.
   const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).stasis, e.stasis);
-  const v10 = JSON.parse(JSON.stringify(snap)); v10.version = 10; delete v10.stasis; const old = new E(v10);
+  const v10 = JSON.parse(JSON.stringify(snap)); v10.version = 10; delete v10.stasis; delete v10.chronicle; delete v10.story; const old = new E(v10);
   assert.equal(old.stasis.since, old.time); assert.equal(old.stasis.alerts, 0);
   // Acting resets it, and says so.
   e.step(0.05); const c0 = e.creatures[0]; assert.equal(e.godPower('bait', { x: c0.x, y: c0.y }).ok, true);
@@ -615,6 +615,34 @@ if (!QUICK) { // over a long run, a fed tank keeps changing: nudges are rare
   w.amendLaw('vacuole', 5); assert.equal(w.presetNow(), null);
   assert.equal(w.applyPreset('nope').ok, false); assert.equal(w.applyPreset('wild', 'agent:x y').ok, false);
   assert.equal(new E(null, { predation: true }).laws.predation, 1, 'the 0.14 option still works');
+}
+
+// 23. The chronicle (0.18): turns in the branches' story, written once each, saved, and quiet about what was already there.
+{
+  const e = cell(); run(e, 120, typing);
+  const fake = (n, sp, x, y) => { for (let i = 0; i < n; i++) { const c = e._createCreature(x + (i % 10) * 30, y + Math.floor(i / 10) * 30, e.creatures[0].genome, 3, null, sp, []); c.age = 100; e.creatures.push(c); } };
+  const A = e.creatures[0].species, B = e._newSpecies(e.creatures[0].genome + 'ACGTACGT', A).id;
+  e.spawnAcc = -1e9;
+  e.creatures = e.creatures.filter(c => c.species === A).slice(0, 1); fake(40, A, 1000, 1200);
+  e._census(); // first look: nothing here is news
+  assert.equal(e.chronicle.length, 0); assert.equal(e.story.leader, A);
+  e.story.since = e.time - 1200; // (A has led for 20 minutes)
+  fake(60, B, 3000, 1400); e.time += 5; e._census();
+  const lead = e.chronicle.find(c => c.kind === 'leader');
+  assert.ok(lead && lead.species === B && /取代/.test(lead.text) && /20 分钟/.test(lead.text), 'a takeover: ' + (lead && lead.text));
+  const ev = e.drainEvents().find(x => x.type === 'story'); assert.ok(ev && ev.who, 'the director can cut to it');
+  // A big branch dies out: one entry, with how long it lasted and where the last one died.
+  const a = e.atlas.find(x => x.id === A); a.peak = Math.max(a.peak, 41);
+  for (const c of e.creatures.filter(c => c.species === A).slice()) e._die(c);
+  e.time += 5; e._census();
+  const fall = e.chronicle.find(c => c.kind === 'fall'); assert.ok(fall && fall.species === A && /没有了/.test(fall.text) && /最多时有 4\d 位/.test(fall.text), fall && fall.text);
+  e.time += 5; e._census(); assert.equal(e.chronicle.filter(c => c.kind === 'fall').length, 1, 'once');
+  // Saved and restored; an older save starts with an empty chronicle and a fresh first look.
+  e.spawnAcc = 0; const snap = JSON.parse(JSON.stringify(e.serialize()));
+  assert.equal(snap.version, 12); assert.deepEqual(new E(snap).chronicle, e.chronicle); assert.deepEqual(new E(snap).story, e.story);
+  const old = JSON.parse(JSON.stringify(snap)); old.version = 11; delete old.chronicle; delete old.story;
+  const o = new E(old); assert.equal(o.chronicle.length, 0); assert.equal(o.story.primed, false);
+  const bad = JSON.parse(JSON.stringify(snap)); bad.chronicle[0].kind = 'lie'; assert.throws(() => new E(bad));
 }
 
 if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)
