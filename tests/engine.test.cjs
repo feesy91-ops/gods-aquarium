@@ -577,6 +577,46 @@ if (!QUICK) { // over a long run, a fed tank keeps changing: nudges are rare
   assert.ok(cellAt !== null && cellAt < 150);
 }
 
+// 21. Build (0.17): body size is inherited from silent sites, has costs as well as uses; predation compares builds and mostly spares kin.
+{
+  const code = E.CODES.carbon;
+  // Two genomes with the same program, differing only in the bulk position of their silent codons: heavy vs slight.
+  const mk = mid => 'ATG' + ('C' + mid + 'A').repeat(0) + 'TAA' + ('A' + mid + 'A').repeat(24);
+  const heavy = code.bodyOf(mk('T')), slight = code.bodyOf(mk('A'));
+  assert.ok(heavy.size > 1.2 && slight.size < 0.82, `heavy ${heavy.size.toFixed(2)}, slight ${slight.size.toFixed(2)}`);
+  assert.ok(heavy.radius > slight.radius * 1.4, 'a heavy build is much bigger');
+  assert.ok(heavy.upkeep > slight.upkeep * 1.8 && heavy.maxSpeed < slight.maxSpeed && heavy.replicationCost > slight.replicationCost, 'and pays for it');
+  assert.deepEqual(heavy.program, slight.program, 'build sits in silent sites: the program is the same');
+  // A child is built like its parent (save the odd mutation).
+  const e = cell(), c = isolate(e, mk('T')), kid = e._createCreature(c.x, c.y, c.genome, 2, c.id, c.species, []);
+  assert.equal(e.body(kid).size, e.body(c).size);
+  // Predation: a heavy one can swallow a slight one however hungry it is; it mostly leaves its own kind alone.
+  e.laws.predation = 1;
+  const o = e._createCreature(c.x + 30, c.y, mk('A'), 1, null, c.species, []); o.age = 100; e.creatures.push(o);
+  e._spN.set(o.species, 50); c.energy = 2;
+  assert.ok(e._canSwallow(c, o), 'a starving heavy one still out-builds a slight one');
+  assert.ok(!e._canSwallow(o, c));
+  for (let i = 0; i < 12; i++) { const k = e._createCreature(c.x + 60 + i * 15, c.y + 40, mk('A'), 1, null, c.species, []); k.age = 100; e.creatures.push(k); }
+  e.laws.predation = 0; e.step(0.05); e.laws.predation = 1;
+  const kin = e._catchChance(c, o); const other = Object.assign({}, o, { species: o.species + 1 });
+  assert.ok(Math.abs(e._catchChance(c, other) - kin * 4) < 1e-9, 'four times likelier to swallow another branch than its own');
+}
+// 22. Rule presets (0.17): a new tank can start from one; switching is logged law by law, with one notice; hand edits make it "custom".
+{
+  assert.deepEqual(Object.keys(E.LAW_PRESETS), ['gentle', 'wild', 'plenty']);
+  for (const p of Object.values(E.LAW_PRESETS)) for (const [k, v] of Object.entries(p.laws)) assert.ok(v >= E.LAWS[k].min && v <= E.LAWS[k].max, k);
+  assert.equal(new E().presetNow(), 'gentle');
+  const w = new E(null, { preset: 'wild' }); assert.equal(w.presetNow(), 'wild'); assert.equal(w.laws.predation, 1.5); assert.equal(w.lawLog.length, 0);
+  const r = w.applyPreset('plenty');
+  assert.ok(r.ok && r.changed.length >= 6); assert.equal(w.presetNow(), 'plenty');
+  assert.equal(w.lawLog.length, r.changed.length);
+  assert.equal(w.drainEvents().filter(x => x.type === 'law').length, 1, 'one notice, not one per law');
+  assert.equal(w.applyPreset('plenty').changed.length, 0);
+  w.amendLaw('vacuole', 5); assert.equal(w.presetNow(), null);
+  assert.equal(w.applyPreset('nope').ok, false); assert.equal(w.applyPreset('wild', 'agent:x y').ok, false);
+  assert.equal(new E(null, { predation: true }).laws.predation, 1, 'the 0.14 option still works');
+}
+
 if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)
   for (const seed of [3, 8]) {
     const e = new E(null, { seed, predation: true, founderByte: 0x41 }); for (let i = 0; i < 6; i++) e.nurtureBy(5);

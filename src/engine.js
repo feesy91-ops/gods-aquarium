@@ -42,6 +42,7 @@
   const EARLY_PULL = 420; // (onboarding: how far a newborn byte reaches for care food)
   const STASIS_ALERT = 3600, STASIS_MAX = 8 * 3600, STASIS_DRIFT = 0.3;
   const freshStasis = t => ({ since: t, why: '', notable: [], shares: [], longest: 0, seen: t, alerts: 0, next: STASIS_ALERT, primed: false });
+  const KIN_RESTRAINT = 0.25;
   const PREY_RATIO = 1.25, PREY_MIN_AGE = 12, PREY_REFUGE = 5, MAX_FOODWEB = 300;
 
   /* ---------- the laws of chemistry ----------
@@ -62,9 +63,19 @@
     photonRate:   { name: '光子产生速度', value: 2.0,  min: 0,   max: 10,  note: '每秒；会乘上 GPU 带来的光照强度' },
     dustPerDeath: { name: '光尘数量',     value: 16,   min: 0,   max: 40,  note: '一个个体寿终时留下多少粒基因组碎片' },
     shapeEffect:  { name: '形态的物理作用', value: 1, min: 0, max: 2,   note: '体形对速度、转向、接触面和维持成本的影响有多大；0 = 形态只是外观' },
-    predation:    { name: '捕食',         value: 0, min: 0, max: 2,   note: '0 = 从不吞下同伴；1 = 吸附到比自己小一圈（半径小约 1/5）的同伴时，有机会把它整个吞下；2 = 更容易得手。刚出生的和太稀少的一支不会被吃' }
+    predation:    { name: '捕食',         value: 0, min: 0, max: 2,   note: '0 = 从不吞下同伴；1 = 吸附到天生个头比自己小一圈（半径小约 1/5）的同伴时，有机会把它整个吞下，对自己这一支下手的机会只有四分之一；2 = 更容易得手。刚出生的和太稀少的一支不会被吃' }
   };
   const lawDefaults = () => Object.fromEntries(Object.entries(LAWS).map(([k, v]) => [k, v.value]));
+  /** Ready-made sets of laws (0.17). Each changes only a few laws; every other law goes back to its default.
+   *  Choosing one is an ordinary amendment of each law it changes (logged, and it counts as the god acting). */
+  const LAW_PRESETS = {
+    gentle: { name: '温和', note: '默认的规则：不会被吃，压力小，适合放在角落慢慢看。', laws: {} },
+    wild: { name: '荒野', note: '捕食开启，吸附更狠，死后留下的光尘更少：竞争更激烈，更可能出现猎手和躲闪的一支，族群起落也更大。',
+      laws: { predation: 1.5, biteSize: 10, biteFloor: 4, dustPerDeath: 10, grabCost: 0.01, shapeEffect: 1.5 } },
+    plenty: { name: '丰饶', note: '光子和光尘更多，消化更快：吃得饱，压力小，各种变异都更容易留下来，样子更五花八门。',
+      laws: { photonRate: 4, dustPerDeath: 24, passive: 0.85, digestTime: 4 } }
+  };
+  const presetLaws = key => ({ ...lawDefaults(), ...LAW_PRESETS[key].laws });
   const popcount8 = x => { x = x - ((x >> 1) & 0x55); x = (x & 0x33) + ((x >> 2) & 0x33); return (x + (x >> 4)) & 0x0f; };
   /** How well a template byte fits a particle byte: 1 = identical, 0 = every bit differs. */
   const matchOf = (a, b) => 1 - popcount8((a ^ b) & 0xff) / 8;
@@ -141,16 +152,18 @@
     const describeProgram = genome => decode(genome).map(p => OP_NAMES[p.op] + (p.op === 'BREAK' ? '[' + hex(p.arg) + ']' : ''));
     /** The body plan, read from silent sites. Four traits, each the sum of many small contributions (codon k feeds trait k mod 4):
      *  aspect (long ↔ wide), frill (smooth ↔ ruffled edge), lobes (how many ruffles), taper (blunt ↔ pointed front).
+     *  A fifth, bulk (0.17), is read from another position of every silent codon: how big the body is built.
      *  One byte has almost no silent sites, so the first ancestor is nearly round; shape needs a longer genome. */
     function shapeOf(genome) {
       const sum = [0, 0, 0, 0], organs = [];
+      let bulk = 0;
       let k = 0, coding = true, idx = 0;
       for (let i = 0; i + codonLen <= genome.length; i += codonLen, idx++) {
         const v = toBits(genome.slice(i, i + codonLen)), op = OP_TABLE[v];
         if (coding && op === 'STOP') { coding = false; continue; }
         if (coding && (op === 'FIN' || op === 'SENSE')) organs.push({ op, at: idx });
         if (coding && op === 'BREAK') { i += perByte; continue; } // the template byte belongs to the enzyme
-        if (!coding || SILENT[v]) { sum[k & 3] += ((v & 3) - 1.5) / 1.5; k++; }
+        if (!coding || SILENT[v]) { sum[k & 3] += ((v & 3) - 1.5) / 1.5; bulk += (((v >> 2) & 3) - 1.5) / 1.5; k++; }
       }
       const t = sum.map(x => Math.tanh(x / 2));
       const n = Math.max(1, idx);
@@ -159,6 +172,7 @@
         frill: Math.max(0, t[1]),                       // 0 smooth … 1 deeply ruffled
         lobes: 3 + Math.min(5, Math.floor((t[2] + 1) * 3)),
         taper: t[3],                                    // -1 blunt front … 1 pointed front
+        bulk: Math.tanh(bulk / 3),                      // -1 slight … 1 heavy-built (see bodyOf)
         sites: k,
         // Where each organ sits follows where its gene sits: earlier genes nearer the front.
         organs: organs.map(o => ({ op: o.op, pos: o.at / n }))
@@ -170,14 +184,17 @@
       for (const op of program) if (count[op] !== undefined) count[op]++;
       const structural = count.SENSE + count.FIN, len = genome.length * bits; // costs follow information (bits), not letters
       const shape = shapeOf(genome);
+      // Build (0.17): a heritable scale, ×0.78 … ×1.28. Bigger reaches and holds more and can swallow smaller neighbours
+      // (when predation is on), but costs more to keep (∝ size^1.5), swims slower and takes more to copy. Size is a trade, not a score.
+      const size = Math.exp(0.25 * shape.bulk);
       return {
-        program, code, count, shape,
+        program, code, count, shape, size,
         sense: 55 + 70 * Math.sqrt(Math.min(count.SENSE, 9)),
-        maxSpeed: 14 + 13 * Math.sqrt(Math.min(count.FIN, 9)),
+        maxSpeed: (14 + 13 * Math.sqrt(Math.min(count.FIN, 9))) / Math.sqrt(size),
         // Keeping DNA and organs costs energy: length only stays if it pays for itself.
-        upkeep: 0.035 + len * 0.0006 + structural * 0.012,
-        replicationCost: 4 + len * 0.03,
-        radius: 11 + Math.min(10, Math.sqrt(len / 2) * 1.1 + structural * 0.4)
+        upkeep: (0.035 + len * 0.0006 + structural * 0.012) * Math.pow(size, 1.5),
+        replicationCost: (4 + len * 0.03) * size,
+        radius: (11 + Math.min(10, Math.sqrt(len / 2) * 1.1 + structural * 0.4)) * size
       };
     }
     /** The first eight bits. The first ancestor is exactly this byte. */
@@ -479,7 +496,8 @@
       });
       // The first byte: one the keeper dropped in (any single-byte character), or one the water rolled.
       this.lineage = typeof options.lineage === 'string' && LINEAGE_RE.test(options.lineage.trim()) ? options.lineage.trim() : '微光';
-      if (options.predation === true) this.laws.predation = 1;
+      if (typeof options.preset === 'string' && LAW_PRESETS[options.preset]) this.laws = presetLaws(options.preset);
+      if (options.predation === true && !this.laws.predation) this.laws.predation = 1;
       const chosen = Number.isInteger(options.founderByte) && options.founderByte >= 0 && options.founderByte <= 255 ? options.founderByte : null;
       let genome = '';
       if (chosen !== null) genome = this.code.fromByte(chosen);
@@ -1228,13 +1246,15 @@
     }
     /* ---------- predation (a law, off unless the world allows it) ---------- */
     _canSwallow(c, o) {
-      return c.radius >= o.radius * PREY_RATIO && o.age >= PREY_MIN_AGE && (this._spN.get(o.species) || 0) > PREY_REFUGE;
+      return this.body(c).radius >= this.body(o).radius * PREY_RATIO && o.age >= PREY_MIN_AGE && (this._spN.get(o.species) || 0) > PREY_REFUGE;
     }
     /** The chance a grab closes on prey: higher where prey is plentiful (a hunter finds and corners it), low where it is rare. */
     _catchChance(c, o) {
       let n = 0;
-      gridEach(this._cGrid, c.x, c.y, 320, k => { if (k !== c && !k.devoured && c.radius >= k.radius * PREY_RATIO) n++; });
-      return Math.min(0.9, this.laws.predation * 0.6 * (n * n) / (n * n + 16));
+      const r = this.body(c).radius / PREY_RATIO;
+      gridEach(this._cGrid, c.x, c.y, 320, k => { if (k !== c && !k.devoured && this.body(k).radius <= r) n++; });
+      // Kin restraint (0.17): its own kind is mostly left alone, so hunting happens between branches more than within one.
+      return Math.min(0.9, this.laws.predation * 0.6 * (n * n) / (n * n + 16) * (o.species === c.species ? KIN_RESTRAINT : 1));
     }
     /** Swallow a neighbour whole. Its genome, broken into bytes, becomes one meal: how much the hunter gets from it depends
      *  on how well its own templates fit those bytes (so prey can evolve to be hard to digest). */
@@ -1300,12 +1320,31 @@
       if (!def) return { ok: false, reason: '没有这条定律' };
       if (typeof value !== 'number' || !Number.isFinite(value) || value < def.min || value > def.max) return { ok: false, reason: '超出范围（' + def.min + '–' + def.max + '）' };
       if (name === 'vacuole' && !Number.isInteger(value)) return { ok: false, reason: '必须是整数' };
+      const from = this._setLaw(name, value, source);
+      this._emit('law', (source === 'user' ? '你' : source.slice(6)) + '改写了定律「' + def.name + '」：' + from + ' → ' + value + '。');
+      return { ok: true };
+    }
+    _setLaw(name, value, source) {
       const from = this.laws[name];
       this.laws[name] = value;
       this.lawLog.push({ time: this.time, source, law: name, from, to: value });
       if (this.lawLog.length > 200) this.lawLog.shift();
-      this._emit('law', (source === 'user' ? '你' : source.slice(6)) + '改写了定律「' + def.name + '」：' + from + ' → ' + value + '。');
-      return { ok: true };
+      return from;
+    }
+    /** Switch to a ready-made set of laws (see LAW_PRESETS): every law it differs on is amended and logged; one notice. */
+    applyPreset(key, source = 'user') {
+      if (typeof source !== 'string' || !SOURCE_RE.test(source)) return { ok: false, reason: '来源无效' };
+      const p = LAW_PRESETS[key];
+      if (!p) return { ok: false, reason: '没有这套规则' };
+      const want = presetLaws(key), changed = [];
+      for (const k of Object.keys(LAWS)) if (Math.abs(this.laws[k] - want[k]) > 1e-9) { this._setLaw(k, want[k], source); changed.push(k); }
+      if (changed.length) this._emit('law', (source === 'user' ? '你' : source.slice(6)) + '把规则换成了「' + p.name + '」（改了 ' + changed.length + ' 条定律）。');
+      return { ok: true, changed };
+    }
+    /** Which ready-made set the laws are now exactly (null: changed by hand). */
+    presetNow() {
+      for (const key of Object.keys(LAW_PRESETS)) { const want = presetLaws(key); if (Object.keys(LAWS).every(k => Math.abs(this.laws[k] - want[k]) < 1e-9)) return key; }
+      return null;
     }
 
     _tryDivide(c, b, chosen) {
@@ -1440,7 +1479,7 @@
         c.age += dt;
         c.phase = (c.phase + dt * 0.8) % TAU;
         c.transferCooldown = Math.max(0, c.transferCooldown - dt);
-        const desiredR = b.radius + clamp(c.energy / 100, 0, 1) * 5;
+        const desiredR = b.radius + clamp(c.energy / 100, 0, 1) * 3; // (well fed looks a little fuller; the build is in b.radius)
         c.radius += (desiredR - c.radius) * (1 - Math.exp(-dt * 1.5));
         this._digest(c, dt);
         if (c.age < 2) continue;
@@ -1872,7 +1911,7 @@
   const SOURCE_NAMES = { plankton: '浮游生物', photon: '光子', dust: '光尘', flesh: '同伴', prey: '猎物', care: '你喂的' };
 
   Object.assign(BitlingEngine, {
-    WIDTH: W, HEIGHT: H, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, SOURCE_NAMES, UNIVERSES, CODES,
+    WIDTH: W, HEIGHT: H, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, LAW_PRESETS, SOURCE_NAMES, UNIVERSES, CODES,
     translate, translateCodon, decode, describeProgram, bodyOf, byteOf, basesToByte, matchOf, editDistance, stageOf, dietOf, hex,
     buildMap, normalizeProfile, describeMap, MEDIA_NAMES, FOG, FOG_COLS, FOG_ROWS, TIDE_PERIOD, TIDE_REACH
   });

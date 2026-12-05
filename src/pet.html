@@ -58,7 +58,7 @@
           <div class="setup-read" id="setupRead">打一个字母、数字或符号</div>
         </div>
         <input id="setupName" maxlength="12" placeholder="给这支血脉起个名字（可不填）" autocomplete="off" spellcheck="false">
-        <label class="setup-opt" title="开启后，大得多的生命有机会把小的整个吞下。以后也可以在观察台的“规则”里调整。"><input type="checkbox" id="setupPredation"> 开启捕食（实验）</label>
+        <label class="setup-opt" title="一套现成的化学定律。以后也可以在观察台的“化学定律”里换，或者一条条改。">规则 <select id="setupPreset"><option value="gentle">温和（默认）</option><option value="wild">荒野：有捕食，竞争更狠</option><option value="plenty">丰饶：吃得饱，变化多</option></select></label>
         <div class="setup-actions"><button id="setupRandom" type="button">交给水来选</button><button id="setupDrop" type="button" class="primary">投放</button></div>
       </div>
     </div>
@@ -88,6 +88,7 @@
       </section>
       <section class="card">
         <h3>化学定律 <small>上帝只写规则，不写物种</small></h3>
+        <div class="presets" id="presets"></div>
         <div class="laws" id="laws"></div>
         <ol class="godlog" id="lawLog"></ol>
       </section>

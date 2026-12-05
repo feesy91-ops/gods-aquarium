@@ -96,8 +96,8 @@
       // A new tank: the keeper drops in the first byte (in the browser preview only with ?setup=1).
       const wantSetup = host || WEB || new URLSearchParams(location.search).get('setup') === '1';
       if (wantSetup && !introSeen()) await showIntro('开始');
-      const first = wantSetup ? await firstByteSetup() : { byte: null, name: '', predation: new URLSearchParams(location.search).get('predation') === '1' };
-      engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined, predation: first.predation === true });
+      const first = wantSetup ? await firstByteSetup() : { byte: null, name: '', preset: new URLSearchParams(location.search).get('preset') || 'gentle' };
+      engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined, preset: first.preset || 'gentle' });
       if (first.byte !== null) droppedByte = { ch: first.byte === 0x20 ? '␣' : first.byte >= 0x20 && first.byte < 0x7f ? String.fromCharCode(first.byte) : '·', bits: first.byte.toString(2).padStart(8, '0'), genome: engine.creatures[0].genome, t0: performance.now() + 300, reveal: 0 };
       if (oldVersion) setTimeout(() => notice((oldVersion >= 4 ? '底层换成了“字节化学”。' : '世界变大了。') + '新的生命从一个字节重新开始，旧鱼缸已原样保存在存档文件夹的 damaged 里。', 12000), 1200);
       else if (failed.length) setTimeout(() => notice('旧存档读不出来，已原样另存到 damaged 文件夹。这里先开一缸新的。', 10000), 1200);
@@ -251,7 +251,7 @@
         if (cp < 0x20 || cp > 0x7e) { read.innerHTML = '<span class="warn">只能投单字节的字符：字母、数字或符号（中文要占好几个字节）。</span>'; byte = null; drop.disabled = true; input.value = ''; return; }
         input.value = ch; byte = cp; show();
       });
-      const finish = b => { box.hidden = true; document.body.classList.remove('setting-up'); resolve({ byte: b, name: name.value.trim().slice(0, 12), predation: $('setupPredation').checked }); };
+      const finish = b => { box.hidden = true; document.body.classList.remove('setting-up'); resolve({ byte: b, name: name.value.trim().slice(0, 12), preset: $('setupPreset').value }); };
       drop.addEventListener('click', () => { if (byte !== null) finish(byte); });
       $('setupRandom').addEventListener('click', () => finish(null));
       [input, name].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter' && byte !== null) finish(byte); }));
@@ -1740,7 +1740,7 @@
     const sh = engine.body(c).shape, fm = engine.form(c);
     if (sh.sites < 2) return '体形：还是一团（基因太短，装不下体形）';
     const kind = sh.aspect > 1.35 ? '长梭形' : sh.aspect < 0.75 ? '扁圆盘' : sh.aspect > 1.12 ? '椭圆' : sh.aspect < 0.9 ? '宽椭圆' : '近圆形';
-    const parts = [kind];
+    const size = engine.body(c).size || 1, parts = [size > 1.12 ? '大个子' : size < 0.9 ? '小个子' : null, kind].filter(Boolean);
     if (sh.frill > 0.3) parts.push(sh.lobes + ' 道褶边');
     if (sh.taper > 0.4) parts.push('前端尖'); else if (sh.taper < -0.4) parts.push('前端钝');
     const fx = [];
@@ -1748,7 +1748,8 @@
     if (fm.turn < 2.3) fx.push('转身慢');
     if (fm.across > 1.15) fx.push('扫过的面宽');
     if (fm.absorb > 1.15) fx.push('消化快');
-    if (fm.upkeep > 0.006) fx.push('维持费力');
+    if (fm.upkeep > 0.006 || size > 1.12) fx.push('维持费力');
+    if (size < 0.9) fx.push('省力');
     return '体形：' + parts.join('，') + (fx.length ? '（' + fx.join(' · ') + '）' : '');
   }
   function creatureCard(card, c, title, isStar) {
@@ -1866,6 +1867,22 @@
       if (document.activeElement !== input) input.value = +engine.laws[k].toFixed(3);
       input.classList.toggle('changed', engine.laws[k] !== E.LAWS[k].value);
     });
+    // Ready-made sets: the one the laws match now is lit; "custom" when changed by hand.
+    const pbox = $('presets'), now = engine.presetNow();
+    if (pbox.dataset.now !== String(now) || !pbox.childElementCount) {
+      pbox.dataset.now = String(now); pbox.replaceChildren();
+      for (const [key, p] of Object.entries(E.LAW_PRESETS)) {
+        const b = el('button', key === now ? 'on' : '', p.name); b.title = p.note;
+        b.addEventListener('click', () => {
+          if (key === engine.presetNow()) return;
+          const res = engine.applyPreset(key, 'user');
+          if (res.ok) save(); // (the engine's own notice says what changed; the button's tooltip says what the set is for)
+          renderLaws();
+        });
+        pbox.append(b);
+      }
+      if (now === null) pbox.append(el('span', 'custom', '自定义'));
+    }
     const log = $('lawLog'); log.replaceChildren();
     for (const l of engine.lawLog.slice(-3).reverse()) {
       const li = el('li'); li.append(el('span', '', dur(Math.max(0, engine.time - l.time)) + '前'), document.createTextNode((l.source === 'user' ? '你' : l.source.slice(6)) + ' · ' + E.LAWS[l.law].name + ' ' + l.from + ' → ' + l.to));
