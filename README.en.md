@@ -39,10 +39,12 @@ While you type and click as usual, now and then a grain of food drops into the w
 
 ## How to play
 
-- **The corner tank** follows one "protagonist". Hover it for buttons: 喂 (feed), ⤢ (open the observatory), 记 (the keeper's journal), ⋯ or right-click for the menu.
+- **The corner tank**: hover it for buttons: 喂 (feed), ⤢ (open the observatory), 记 (the keeper's journal), ⋯ or right-click for the menu.
+- **The camera watches populations**: once the first byte has spread, an **automatic director** holds the camera by default. It moves between branches (bigger and newer ones get longer looks) and cuts away when a new species splits off, a "first" happens, or something is eaten. In the observatory, click a species in the list or the atlas to keep the camera on that branch (where most of it is), or click a creature to follow just that one. The tray item 镜头交给自动导播 hands the camera back to the director.
 - **Feeding**: typing in any program drops a grain roughly every third key; mouse clicks count too, and the scroll wheel stirs a current. They keep living while you are away and never starve.
 - **The observatory**: pan and zoom over the whole map; click a creature to see its genome, instincts, body plan and diet; zoomed all the way out, species become named clouds.
 - **The atlas**: top right of the observatory (图册).
+- **Predation (experimental)**: tick 开启捕食 when you create a tank, or raise the 捕食 law later. With it on, a cell that grabs a much smaller neighbour may swallow it whole and digest it byte by byte with its own templates. Newborns are safe, a very rare branch is hard to find, and who ate whom is kept as a food web. Off by default.
 - **Divine powers** (bottom left of the observatory, with cooldowns): scatter bait, move a nutrient vent with a warm current, a patch of sunlight, a temporary wall. Agents will use the same interface.
 - **Laws of chemistry**: a dozen low-level laws can be rewritten in the observatory (within limits, and logged).
 - **Several tanks, several universes**: tray menu → new tank, in one of three universes:
@@ -76,7 +78,7 @@ While you type and click as usual, now and then a grain of food drops into the w
 - **Copying goes wrong**: when a cell divides there are point mutations, insertions, deletions (sometimes frame shifts), duplications and inversions; when two touch, they occasionally swap a piece of DNA.
 - **Body plans** live in "silent sites" that do not change what an instruction means, so they mutate freely: long bodies swim fast but turn slowly, wide discs sweep more water, frills absorb quickly but cost energy. Which is better is not decided in advance.
 - **Species**: a line that drifts far enough from its species' founder (edit distance above 40%) becomes a new species, named after the lineage.
-- **Gentle rules**: nothing starves (an empty cell goes dormant), nothing is drained to death by others; lifespan is about an hour; the last one alive leaves a spore.
+- **Gentle rules**: nothing starves (an empty cell goes dormant), nothing is drained to death by others; lifespan is about an hour; the last one alive leaves a spore. By default nothing is eaten either: predation is an optional law (see above).
 - The engine is pure and deterministic, with exact saves (`src/engine.js`); it does not depend on the interface and its tests run on their own.
 
 ## Privacy

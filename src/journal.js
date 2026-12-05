@@ -32,13 +32,13 @@
     }
 
     const living = $('living'); living.replaceChildren();
-    living.append(el('p', 'note', '主角和它的家人在最前面，后面是基因组最长的几位。全世界的居民在观察台里看。'));
+    living.append(el('p', 'note', '镜头正看着的那一只和它的家人在最前面，后面是基因组最长的几位。全世界的居民在观察台里看。'));
     for (const c of snap.living) {
       const card = el('div', 'card'), head = el('div', 'card-head');
       head.append(dot(c.hue), el('span', 'name', `${c.species} #${c.id} · 第 ${c.generation} 代`),
         el('span', 'meta', `${STATE[c.state] || ''} · 活了 ${dur(c.age)} / 约 ${dur(c.lifespan)}`));
       const chips = el('div', 'chips');
-      if (c.star) chips.append(el('span', 'chip warn', '主角'));
+      if (c.star) chips.append(el('span', 'chip warn', '镜头里'));
       if (c.elder) chips.append(el('span', 'chip warn', '年老'));
       chips.append(el('span', 'chip', `${c.genome.length} 个${snap.summary.unit || '碱基'}`));
       chips.append(el('span', 'chip warn', '食性：' + c.diet));

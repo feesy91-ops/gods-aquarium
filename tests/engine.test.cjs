@@ -211,7 +211,7 @@ if (!QUICK) {
     for (let i = 0; i < 6; i++) e.nurtureBy(5);
     run(e, 600, typing);
     const snap = JSON.parse(JSON.stringify(e.serialize()));
-    assert.equal(snap.version, 9); assert.equal(snap.universe, u);
+    assert.equal(snap.version, 10); assert.equal(snap.universe, u);
     const back = new E(snap); assert.equal(back.universe, u); assert.deepEqual(back.serialize(), snap);
   }
   // 0.8 saves (version 5) had no universe field and were all carbon.
@@ -325,7 +325,7 @@ if (!QUICK) {
   assert.equal(d1.inX, d0.outX); assert.equal(d1.outX, d0.inX); // the lower river empties where the upper one picks up
   // Creatures dropped into the rivers are carried round and out, not piled against one end.
   {
-    const w = cell(); w.setMap(m); const b = w.creatures[0], right = d0.w;
+    const w = new E(null, { seed: 1 }); for (let i = 0; i < 6; i++) w.nurtureBy(5); w.setMap(m); const b = w.creatures[0], right = d0.w; // (fixed seed: an unlucky draw once left 38 behind)
     for (let k = 0; k < 40; k++) { const z = k % 2 ? d1 : d0; const c = w._createCreature(400 + (k * 97) % (right - 800), z.y + z.h / 2, b.genome, 1, null, b.species, []); c.age = 50; c.energy = 60; w.creatures.push(c); }
     run(w, 300, null, { temp: .35, zones: { ...zones, disks: [0.9, 0.9] } });
     const inRiver = w.creatures.filter(c => { const z = w.zoneAt(c.x, c.y); return z && z.kind === 'disk'; });
@@ -345,7 +345,7 @@ if (!QUICK) {
   const photons = e.food.filter(f => f.kind === 'photon');
   assert.ok(photons.length > 10 && photons.every(f => f.y < g.y + g.h + 600), 'light stays near the shallows');
   // Saved with the world; older saves have no map; null takes it away.
-  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 9);
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 10);
   const back = new E(snap); assert.equal(back.map.fingerprint, m.fingerprint); assert.deepEqual(back.serialize(), snap);
   const v6 = JSON.parse(JSON.stringify(cell().serialize())); v6.version = 6; delete v6.map; delete v6.netAcc;
   assert.equal(new E(v6).map, null);
@@ -380,7 +380,7 @@ if (!QUICK) {
   const top = e.atlas.slice().sort((x, y) => y.peak - x.peak)[0];
   assert.ok(top.peak > 0 && top.face.length > 0 && top.regions.length === 0, 'no map, so no regions');
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 9); assert.equal(snap.lineage, '七');
+  assert.equal(snap.version, 10); assert.equal(snap.lineage, '七');
   assert.deepEqual(new E(snap).serialize(), snap);
   // An older world opens its atlas without pretending its old firsts are news.
   const old = JSON.parse(JSON.stringify(e.serialize())); old.version = 7; delete old.atlas; delete old.records; delete old.censusAt; delete old.lineage;
@@ -465,6 +465,66 @@ if (!QUICK) {
       if (it.pts) for (let i = 0; i < it.pts.length; i += 2) assert.ok(Number.isFinite(it.pts[i]) && it.pts[i] >= -50 && it.pts[i] <= E.WIDTH + 50 && it.pts[i + 1] >= -50 && it.pts[i + 1] <= E.HEIGHT + 50, it.t + ' point');
     }
     assert.ok(a.items.length > 50 && a.items.length < 3000, 'a readable amount of detail: ' + a.items.length);
+  }
+}
+
+// 18. Predation (a law, off by default): only much bigger cells can swallow, never the newborn or a rare branch;
+//     a swallowed creature is a meal digested byte by byte, and who ate whom is kept.
+{
+  assert.equal(new E().laws.predation, 0, 'off unless the world allows it');
+  assert.equal(new E(null, { predation: true }).laws.predation, 1, 'a new tank can start with it');
+  const long = 'AAGT'.repeat(60), short = 'ACG';
+  const e = cell(), c = isolate(e, long); // (the law stays 0 while the scene is set up, so nothing is eaten by chance before the checks)
+  const o = e._createCreature(c.x + 30, c.y, short, 1, null, c.species, []); o.age = 100; o.energy = 30; e.creatures.push(o);
+  e.step(0.05); c.radius = 24; o.radius = 13; // (a long, well-fed genome and a short one, grown up)
+  assert.ok(c.radius >= o.radius * 1.35);
+  e.laws.predation = 1;
+  e._spN.set(o.species, 3); assert.equal(e._canSwallow(c, o), false, 'a rare branch is left alone');
+  e._spN.set(o.species, 50); assert.equal(e._canSwallow(c, o), true);
+  o.age = 5; assert.equal(e._canSwallow(c, o), false, 'not the newborn'); o.age = 100;
+  assert.equal(e._canSwallow(o, c), false, 'the small cannot swallow the big');
+  // A hunter with no prey around closes on almost nothing; with plenty around, often.
+  const lonely = e._catchChance(c, o);
+  for (let i = 0; i < 12; i++) { const k = e._createCreature(c.x + 60 + i * 15, c.y + 40, short, 1, null, c.species, []); k.age = 100; e.creatures.push(k); }
+  e.laws.predation = 0; e.step(0.05); e.laws.predation = 1; c.radius = 24;
+  assert.ok(e._catchChance(c, o) > 3 * lonely && e._catchChance(c, o) <= 0.9, `density-dependent: ${lonely.toFixed(2)} → ${e._catchChance(c, o).toFixed(2)}`);
+  // The swallow itself.
+  const before = e.creatures.length, dustBefore = e.food.filter(f => f.kind === 'dust').length, preyId = o.id;
+  c.held = []; e._swallow(c, o);
+  const meal = c.held[0];
+  assert.equal(meal.kind, 'prey'); assert.ok(meal.bytes.length >= 1 && meal.bytes.every(b => b >= 0 && b <= 255)); assert.ok(meal.base > 0 && meal.base <= 50);
+  assert.equal(e.predations, 1); assert.deepEqual(e.foodWeb[0].slice(0, 3), [c.species, o.species, 1]);
+  e.laws.predation = 0; // (from here on: only this one meal)
+  const ev = e.drainEvents().find(x => x.type === 'predation'); assert.ok(ev && ev.who === c.id && ev.kin === preyId && ev.sp[0] === c.species);
+  assert.ok(e.records.some(r => r.kind === 'first-predation'));
+  e.step(0.05);
+  assert.equal(e.creatureById(preyId), null, 'swallowed is gone'); assert.equal(e.creatures.length, before - 1);
+  assert.ok(e.food.filter(f => f.kind === 'dust').length - dustBefore <= Math.ceil(e.laws.dustPerDeath / 4), 'most of it is inside the hunter, not dust');
+  assert.ok(!e.drainEvents().some(x => x.type === 'death' && x.who === preyId), 'no "turned to dust" news for the eaten');
+  // Saved and restored exactly, prey in the belly included; and a v9 save (no prey income, no food web) still opens.
+  e.spawnAcc = 0; // (isolate() switched ambient food off with a value no save would hold)
+  const snap = JSON.parse(JSON.stringify(e.serialize()));
+  assert.equal(snap.version, 10); assert.deepEqual(new E(snap).serialize(), snap);
+  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb;
+  for (const k of v9.creatures) { delete k.income.prey; k.held = k.held.filter(h => h.kind !== 'prey'); }
+  v9.events = v9.events.filter(x => !x.sp);
+  const old = new E(v9); assert.equal(old.predations, 0); assert.equal(old.creatures[0].income.prey, 0);
+  const bad = JSON.parse(JSON.stringify(snap)); bad.creatures.find(k => k.held.length).held[0].bytes = [999]; assert.throws(() => new E(bad));
+  // Digested: the hunter is credited with prey.
+  run(e, 60); assert.ok(e.creatures.find(k => k.id === c.id).income.prey > 0, 'eaten prey turns into energy');
+  // Off means off: no swallow ever, whatever the sizes.
+  const f = cell(), h = isolate(f, long); const p2 = f._createCreature(h.x + 30, h.y, short, 1, null, h.species, []); p2.age = 100; f.creatures.push(p2);
+  for (let i = 0; i < 200; i++) { f.step(0.05); f._grab(h); h.held = []; }
+  assert.equal(f.predations, 0);
+}
+if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)
+  for (const seed of [3, 8]) {
+    const e = new E(null, { seed, predation: true, founderByte: 0x41 }); for (let i = 0; i < 6; i++) e.nurtureBy(5);
+    e.setMap(E.buildMap({ cpu: { cores: Array.from({ length: 12 }, (_, i) => ({ eff: i < 8 ? 1 : 0 })) }, mem: { dimms: [16, 16] }, gpus: [{ vramGB: 8 }], disks: [{ id: 0, media: 'nvme', sizeGB: 1000, health: 'healthy' }], nets: [{ wifi: true, up: true }] }));
+    run(e, 2.5 * 3600, typing, { temp: .35 });
+    const s = e.getSummary();
+    console.log(`predation world ${seed}: pop ${s.population}, species ${s.speciesAlive.length}, swallowed ${e.predations}, food-web links ${e.foodWeb.length}`);
+    assert.ok(s.population >= 30, 'predators do not eat the world empty');
   }
 }
 

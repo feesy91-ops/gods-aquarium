@@ -45,9 +45,15 @@ body.observatory .notice { left: calc(50% - 160px); bottom: 40px; font-size: 13p
 .card .prog { font-size: 12px; color: #c3dacf; line-height: 1.6; }
 .card button.adopt { margin-top: 8px; border: 0; border-radius: 7px; padding: 5px 12px; background: #9fe0c62a; color: #dff5eb; font: inherit; font-size: 12px; cursor: pointer; }
 .card button.adopt:hover { background: #9fe0c64a; }
+.card .focus-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.card .focus-row button.adopt { margin-top: 8px; }
+.card .why { color: #b9d8cc; }
+.setup-opt { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #a9cbbf; cursor: pointer; user-select: none; }
+.setup-opt input { margin: 0; accent-color: #8fd8c0; }
 .species { list-style: none; margin: 0; padding: 0; font-size: 12px; }
 .species li { display: grid; grid-template-columns: 12px 1fr 38px; gap: 8px; align-items: center; padding: 3px 0; cursor: pointer; color: #b8d1c5; }
 .species li:hover { color: #fff; }
+.species li.watched { color: #eaf7f1; background: #9fe0c614; border-radius: 6px; box-shadow: 0 0 0 4px #9fe0c614; }
 .species .bar-bg { grid-column: 2; height: 4px; background: #9dcfc014; border-radius: 2px; margin-top: 3px; position: relative; }
 .species .bar-bg i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; }
 .species .n { text-align: right; font-variant-numeric: tabular-nums; color: #7f9f93; }

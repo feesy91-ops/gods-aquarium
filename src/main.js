@@ -197,6 +197,7 @@ function menuTemplate() {
     { label: '投一点食物', click: () => pet.webContents.send('feed') },
     { label: petMode === 'observatory' ? '收回角落' : '打开观察台', click: () => { pet.showInactive(); pet.webContents.send('mode', petMode === 'observatory' ? 'porthole' : 'observatory'); } },
     { label: '饲养手记', click: openJournal },
+    { label: '镜头交给自动导播', click: () => { pet.showInactive(); pet.webContents.send('camera', 'auto'); } },
     { label: '这是什么？', click: () => { pet.show(); pet.webContents.send('intro'); } },
     { type: 'separator' },
     { label: '鱼缸：' + activeTank().name, submenu: [
@@ -774,7 +775,7 @@ function startMetrics() {
 }
 
 /* ---------------- lifecycle ---------------- */
-if (process.env.BITLING_E2E) global.__bitling = { createTank, switchTank, tanks: () => tanks, snapshot: () => lastSnapshot, hardware: () => hw };
+if (process.env.BITLING_E2E) global.__bitling = { createTank, switchTank, tanks: () => tanks, snapshot: () => lastSnapshot, hardware: () => hw, menu: () => menuTemplate() };
 app.on('second-instance', () => { if (pet) { pet.showInactive(); rebuildMenu(); } });
 app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('Bitling');

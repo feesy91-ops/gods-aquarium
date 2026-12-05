@@ -21,7 +21,8 @@
         <button id="menuBtn" title="更多">⋯</button>
       </span>
       <span class="tools obs-only">
-        <button id="followBtn" class="wide" title="镜头跟着主角">跟随主角</button>
+        <button id="autoBtn" class="wide" title="镜头交给自动导播：在各个族群和大事之间切换">导播</button>
+        <button id="followBtn" class="wide" title="镜头跟着焦点（关掉就可以自己拖着看）">跟随</button>
         <button id="fitBtn" class="wide" title="看整个世界">全景</button>
         <button id="obsAtlasBtn" title="进化图册">图册</button>
         <button id="obsJournalBtn" title="饲养手记">记</button>
@@ -50,6 +51,7 @@
           <div class="setup-read" id="setupRead">打一个字母、数字或符号</div>
         </div>
         <input id="setupName" maxlength="12" placeholder="给这支血脉起个名字（可不填）" autocomplete="off" spellcheck="false">
+        <label class="setup-opt" title="开启后，大得多的生命有机会把小的整个吞下。以后也可以在观察台的“规则”里调整。"><input type="checkbox" id="setupPredation"> 开启捕食（实验）</label>
         <div class="setup-actions"><button id="setupRandom" type="button">交给水来选</button><button id="setupDrop" type="button" class="primary">投放</button></div>
       </div>
     </div>

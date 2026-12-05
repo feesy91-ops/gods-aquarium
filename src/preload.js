@@ -20,5 +20,5 @@ contextBridge.exposeInMainWorld('bitlingHost', {
   hover: (inside) => ipcRenderer.send('hover', inside),
   setMode: (mode) => ipcRenderer.send('set-mode', mode),
   onKey: on('key'), onMouse: on('mouse'), onWheel: on('wheel'), onEnv: on('env'), onFeed: on('feed'), onFlush: on('flush'), onImport: on('import'),
-  onSettings: on('settings'), onMode: on('mode'), onSaveFailed: on('save-failed'), onSnapshot: on('snapshot'), onIntro: on('intro')
+  onSettings: on('settings'), onMode: on('mode'), onSaveFailed: on('save-failed'), onSnapshot: on('snapshot'), onIntro: on('intro'), onCamera: on('camera')
 });

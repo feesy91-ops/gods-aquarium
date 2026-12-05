@@ -18,7 +18,10 @@
   let tank = { id: 'preview', name: '预览缸', universe: new URLSearchParams(location.search).get('universe') || 'carbon' };
   let view = { visible: true, locked: false, away: false, journal: false }, pointerInside = false, interactUntil = 0;
   const isDigital = () => engine && engine.universe === 'digital';
-  let mode = 'porthole', followId = null, adopted = false, pickedId = null, freeCam = false;
+  let mode = 'porthole', followId = null, pickedId = null, freeCam = false;
+  // What the camera watches: 'auto' (the director cuts between branches and events), 'species' (one branch, wherever
+  // most of it is), 'creature' (one individual, followId; when it dies the camera passes to its child or kin).
+  let focus = { mode: 'auto', species: null };
   const cam = { x: W / 2, y: H / 2, z: PORTHOLE_ZOOM };
   let portholeZoom = PORTHOLE_ZOOM;
   const debugSkip = {}; // (drawing layers a benchmark may switch off in the browser preview)
@@ -47,7 +50,7 @@
   const LOCAL_KEY = 'bitling.desktop.preview';
   function packSave() {
     return JSON.stringify({ format: 'bitling-aquarium', version: 4, savedAt: new Date().toISOString(), engine: engine.serialize(),
-      history, popHistory, view: { followId, adopted, portholeZoom } });
+      history, popHistory, view: { followId, adopted: focus.mode === 'creature', portholeZoom, focus: { ...focus } } });
   }
   function parseSave(text) {
     const data = JSON.parse(text);
@@ -59,11 +62,19 @@
       .map(p => ({ t: p.t, n: p.n, s: p.s.filter(x => Array.isArray(x) && Number.isInteger(x[0]) && Number.isInteger(x[1])).slice(0, 9) })) : [];
     const v = data.view && typeof data.view === 'object' ? data.view : {};
     return { engine: restored, history: hist, popHistory: pops,
-      view: { followId: Number.isInteger(v.followId) ? v.followId : null, adopted: v.adopted === true, portholeZoom: Number.isFinite(v.portholeZoom) ? clamp(v.portholeZoom, 0.3, 1.4) : PORTHOLE_ZOOM } };
+      view: { followId: Number.isInteger(v.followId) ? v.followId : null, portholeZoom: Number.isFinite(v.portholeZoom) ? clamp(v.portholeZoom, 0.3, 1.4) : PORTHOLE_ZOOM, focus: focusFrom(v) } };
+  }
+  /** (Saves before 0.14 had only "adopted": a creature you picked yourself. Everything else now goes to the director.) */
+  function focusFrom(v) {
+    const f = v.focus && typeof v.focus === 'object' ? v.focus : null;
+    if (f && f.mode === 'species' && Number.isInteger(f.species)) return { mode: 'species', species: f.species };
+    if (f && f.mode === 'creature') return { mode: 'creature', species: null };
+    if (f && f.mode === 'auto') return { mode: 'auto', species: null };
+    return { mode: v.adopted === true ? 'creature' : 'auto', species: null };
   }
   function adoptLoaded(got) {
     engine = got.engine; history = got.history; popHistory = got.popHistory;
-    followId = got.view.followId; adopted = got.view.adopted; portholeZoom = got.view.portholeZoom;
+    followId = got.view.followId; focus = got.view.focus; portholeZoom = got.view.portholeZoom; director.shot = null; director.refreshAt = 0;
     trails.clear();
   }
   async function loadInitial() {
@@ -81,8 +92,8 @@
       // A new tank: the keeper drops in the first byte (in the browser preview only with ?setup=1).
       const wantSetup = host || new URLSearchParams(location.search).get('setup') === '1';
       if (wantSetup && !introSeen()) await showIntro('开始');
-      const first = wantSetup ? await firstByteSetup() : { byte: null, name: '' };
-      engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined });
+      const first = wantSetup ? await firstByteSetup() : { byte: null, name: '', predation: new URLSearchParams(location.search).get('predation') === '1' };
+      engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined, predation: first.predation === true });
       if (first.byte !== null) droppedByte = { ch: first.byte === 0x20 ? '␣' : first.byte >= 0x20 && first.byte < 0x7f ? String.fromCharCode(first.byte) : '·', bits: first.byte.toString(2).padStart(8, '0'), genome: engine.creatures[0].genome, t0: performance.now() + 300, reveal: 0 };
       if (oldVersion) setTimeout(() => notice((oldVersion >= 4 ? '底层换成了“字节化学”。' : '世界变大了。') + '新的生命从一个字节重新开始，旧鱼缸已原样保存在存档文件夹的 damaged 里。', 12000), 1200);
       else if (failed.length) setTimeout(() => notice('旧存档读不出来，已原样另存到 damaged 文件夹。这里先开一缸新的。', 10000), 1200);
@@ -93,8 +104,8 @@
     else if (new URLSearchParams(location.search).get('map') === 'demo') applyHardware(DEMO_HARDWARE);
     shownStage = engine.getStage().value;
     ensureFollow(true);
-    const c = engine.creatureById(followId);
-    if (c) { cam.x = c.x; cam.y = c.y; }
+    const c0 = engine.creatureById(followId), t0 = directCamera(true) || c0;
+    if (t0) { cam.x = t0.x; cam.y = t0.y; }
     if (host) host.reportLoad({ failed });
     collectEvents(false);
   }
@@ -154,7 +165,7 @@
       card.append(info);
       if (n) card.addEventListener('click', () => { // go and see them
         const members = engine.creatures.filter(c => c.species === a.id).sort((x, y) => y.age - x.age);
-        if (members[0]) { followId = members[0].id; freeCam = false; closeAtlas(); renderPanel(true); }
+        if (members[0]) { watchSpecies(a.id); closeAtlas(); }
       });
       grid.append(card);
       const key = a.id + ':' + a.face;
@@ -228,7 +239,7 @@
         if (cp < 0x20 || cp > 0x7e) { read.innerHTML = '<span class="warn">只能投单字节的字符：字母、数字或符号（中文要占好几个字节）。</span>'; byte = null; drop.disabled = true; input.value = ''; return; }
         input.value = ch; byte = cp; show();
       });
-      const finish = b => { box.hidden = true; document.body.classList.remove('setting-up'); resolve({ byte: b, name: name.value.trim().slice(0, 12) }); };
+      const finish = b => { box.hidden = true; document.body.classList.remove('setting-up'); resolve({ byte: b, name: name.value.trim().slice(0, 12), predation: $('setupPredation').checked }); };
       drop.addEventListener('click', () => { if (byte !== null) finish(byte); });
       $('setupRandom').addEventListener('click', () => finish(null));
       [input, name].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter' && byte !== null) finish(byte); }));
@@ -288,6 +299,7 @@
   /** Keep the camera on one lineage: when the followed one is gone, pass to its child, then to its closest kin. */
   function ensureFollow(silent) {
     if (engine.creatureById(followId)) return;
+    if (focus.mode !== 'creature') silent = true; // (watching a whole branch: one member more or less is not news)
     const lost = followId;
     const last = engine.ancestry.find(a => a.id === lost);
     let next = null, how = '';
@@ -302,12 +314,133 @@
     if (!next) next = engine.creatures.slice().sort((a, b) => a.born - b.born)[0];
     followId = next ? next.id : null;
     if (!silent && lost && next) {
-      const text = '主角化成了光尘，镜头交给' + how + ' #' + next.id + '。';
+      const hunt = (engine._events || []).find(ev => ev.type === 'predation' && ev.kin === lost); // (not yet drained this tick)
+      const by = hunt && Array.isArray(hunt.sp) ? (engine.speciesOf(hunt.sp[0]) || { name: '?' }).name : null;
+      const text = (by ? `镜头跟着的那一只被「${by}」吞下了` : '镜头跟着的那一只化成了光尘') + '，镜头交给' + how + ' #' + next.id + '。';
       history.push({ type: 'follow', text, time: engine.time, date: new Date().toISOString() });
       notice(text, 8000);
     }
   }
   const star = () => engine.creatureById(followId);
+
+  /* ---------------- the camera director ----------------
+   * After the first byte has spread, what the keeper watches is the population. A branch is shown where most of it
+   * is (the densest patch of that species), and in "auto" the director moves between branches — bigger and newer ones
+   * more often, none for too long — and cuts away to a new species, a first, or a hunt when one happens. */
+  const director = { shot: null, refreshAt: 0, pending: null, lastShown: new Map(), lastHunt: -1e9, target: null, fade: 0, huntNote: -1e9 };
+  const CLUSTER_CELL = 500;
+  /** Where most of a species is: the 3×3 block of 500 px cells holding the most of it (a little in favour of where the camera already is). */
+  function clusterOf(speciesId, prefer) {
+    const members = engine.creatures.filter(c => c.species === speciesId && !c.devoured);
+    if (!members.length) return null;
+    const cells = new Map(), key = (x, y) => x + ',' + y;
+    for (const c of members) { const k = key(Math.floor(c.x / CLUSTER_CELL), Math.floor(c.y / CLUSTER_CELL)); cells.set(k, (cells.get(k) || 0) + 1); }
+    let best = null, bn = -1;
+    for (const k of cells.keys()) {
+      const [cx, cy] = k.split(',').map(Number); let n = 0;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) n += cells.get(key(cx + dx, cy + dy)) || 0;
+      if (prefer && Math.hypot((cx + .5) * CLUSTER_CELL - prefer.x, (cy + .5) * CLUSTER_CELL - prefer.y) < CLUSTER_CELL * 1.6) n *= 1.4; // don't jump between two similar groups
+      if (n > bn) { bn = n; best = [cx, cy]; }
+    }
+    const near = members.filter(c => Math.abs(Math.floor(c.x / CLUSTER_CELL) - best[0]) <= 1 && Math.abs(Math.floor(c.y / CLUSTER_CELL) - best[1]) <= 1);
+    // Within that block, the crowd: the member with the most of its kind close by, and those around it (a block is
+    // 1500 px across; the corner window shows about 600, so aiming at the block's middle can land on empty board).
+    const CORE = 260, sample = near.length > 160 ? near.filter((_, i) => i % Math.ceil(near.length / 160) === 0) : near;
+    let hub = sample[0], hn = -1;
+    for (const a of sample) { let n = 0; for (const b of near) if (Math.abs(a.x - b.x) < CORE && Math.abs(a.y - b.y) < CORE && Math.hypot(a.x - b.x, a.y - b.y) < CORE) n++; if (n > hn) { hn = n; hub = a; } }
+    const core = near.filter(c => Math.hypot(c.x - hub.x, c.y - hub.y) < CORE);
+    const x = core.reduce((a, c) => a + c.x, 0) / core.length, y = core.reduce((a, c) => a + c.y, 0) / core.length;
+    let rep = core[0], rd = Infinity; for (const c of core) { const d = Math.hypot(c.x - x, c.y - y); if (d < rd) { rd = d; rep = c; } }
+    const spread = Math.sqrt(core.reduce((a, c) => a + (c.x - x) ** 2 + (c.y - y) ** 2, 0) / core.length);
+    return { x, y, n: core.length, total: members.length, rep, r: clamp(spread * 1.4 + 50, 80, 420) };
+  }
+  function speciesCounts() { const m = new Map(); for (const c of engine.creatures) if (!c.devoured) m.set(c.species, (m.get(c.species) || 0) + 1); return m; }
+  /** The next branch to show: weighted by size (not linearly: small branches get their turn), by how long since it was
+   *  last on screen, and a little by how new it is. */
+  function pickBranch(exclude) {
+    const counts = speciesCounts(), now = engine.time, opts = []; let total = 0;
+    const biggest = Math.max(0, ...counts.values());
+    const first = !director.lastShown.size; // (the first shot of a session: the biggest branch)
+    for (const [id, n] of counts) {
+      const sp = engine.speciesOf(id), young = sp && now - sp.born < 900;
+      if (n < biggest && (first || (n < 5 && !(young && n >= 2)))) continue; // a pair in a corner is not much of a shot
+      const seen = director.lastShown.get(id);
+      let w = Math.pow(n, 0.7) * (seen === undefined ? 2 : Math.min(2, 0.25 + (now - seen) / 400));
+      if (young) w *= 1.6;
+      if (id === exclude && counts.size > 1) w *= 0.05;
+      opts.push([id, w, n]); total += w;
+    }
+    if (!opts.length) return null;
+    let r = Math.random() * total, pick = opts[0];
+    for (const o of opts) { r -= o[1]; if (r <= 0) { pick = o; break; } }
+    const sp = engine.speciesOf(pick[0]);
+    const why = pick[2] === biggest && counts.size > 1 ? '现在最大的一支' : sp && now - sp.born < 900 ? '新出现不久的一支' : counts.size === 1 ? '整个世界都是这一支' : '轮到这一支';
+    return { kind: 'branch', species: pick[0], why, hold: 28 + Math.random() * 24 };
+  }
+  /** Something worth cutting away to (only while the director has the camera). */
+  function considerCut(ev) {
+    if (focus.mode !== 'auto' || !engine) return;
+    const c = engine.creatureById(ev.who);
+    let cut = null;
+    if (ev.type === 'species') {
+      const sp = engine.species[engine.species.length - 1], m = c || (sp && engine.creatures.find(x => x.species === sp.id));
+      if (m) cut = { kind: 'event', who: m.id, species: m.species, why: '一个新物种刚刚分出来', label: ev.text, rank: 3, hold: 16 };
+    } else if (ev.type === 'milestone' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '一个“第一次”', label: ev.text, rank: 3, hold: 14 };
+    else if (ev.type === 'predation' && c && renderTime - director.lastHunt > 150) { director.lastHunt = renderTime; cut = { kind: 'event', who: c.id, species: c.species, why: '捕食现场', label: ev.text, rank: 2, hold: 12 }; }
+    if (cut && (!director.pending || cut.rank >= director.pending.rank)) { director.pending = cut; director.refreshAt = 0; }
+  }
+  /** Where the camera should be now (null: nowhere in particular). Called every simulation tick; the work is done every 1.5 s. */
+  function directCamera(force) {
+    if (!engine || !engine.creatures.length) return null;
+    if (focus.mode === 'creature') { const s = star(); director.shot = null; return s ? { x: s.x, y: s.y } : null; }
+    const now = renderTime;
+    if (!force && now < director.refreshAt && director.target) {
+      const sh = director.shot, c = sh && sh.kind === 'event' && engine.creatureById(sh.who);
+      if (c) director.target = { x: c.x, y: c.y }; // (an event shot stays on the one it is about)
+      return director.target;
+    }
+    director.refreshAt = now + 1.5;
+    let shot = director.shot;
+    const counts = speciesCounts();
+    if (focus.mode === 'species') {
+      if (!counts.has(focus.species)) {
+        const nm = (engine.speciesOf(focus.species) || { name: '这' }).name;
+        focus = { mode: 'auto', species: null }; shot = null; syncButtons();
+        if (engine.time > 5) notice(`「${nm}」这一支已经没有了。镜头交给自动导播。`, 8000);
+      } else if (!shot || shot.species !== focus.species || shot.kind !== 'branch') shot = { kind: 'branch', species: focus.species, why: '你选的这一支', hold: Infinity, since: now };
+    }
+    if (focus.mode === 'auto') {
+      const p = director.pending;
+      const over = !shot || now - shot.since >= shot.hold || !counts.has(shot.species) || (shot.kind === 'event' && !engine.creatureById(shot.who) && now - shot.since > 4);
+      if (p && (!shot || now - shot.since >= 6 || over || (p.rank > (shot.rank || 0)))) { shot = { ...p, since: now }; director.pending = null; }
+      else if (over) { const b = pickBranch(shot && shot.species); shot = b ? { ...b, since: now } : null; }
+    }
+    if (!shot) return director.target;
+    let target = null;
+    if (shot.kind === 'event') {
+      const c = engine.creatureById(shot.who);
+      if (c) { target = { x: c.x, y: c.y }; followId = c.id; } else target = director.target;
+    } else {
+      const cl = clusterOf(shot.species, shot === director.shot ? director.target : null);
+      if (cl) { target = cl; shot.cluster = cl; followId = cl.rep.id; }
+    }
+    if (shot !== director.shot) {
+      director.lastShown.set(shot.species, engine.time);
+      // A far cut goes through a short dip to dark instead of a long pan across the board.
+      if (target && !force && Math.hypot(target.x - cam.x, target.y - cam.y) * cam.z > Math.max(width, height) * 1.2) { director.fade = 1; cam.x = target.x; cam.y = target.y; }
+      if (mode === 'observatory') renderPanel(true);
+    }
+    director.shot = shot; director.target = target || director.target;
+    return director.target;
+  }
+  /** Hand the camera to a branch, a creature, or the director. */
+  function watchSpecies(id) { focus = { mode: 'species', species: id }; freeCam = false; director.shot = null; director.refreshAt = 0; pickedId = null; syncButtons(); renderPanel(true); save(); }
+  function watchCreature(c) {
+    followId = c.id; focus = { mode: 'creature', species: null }; freeCam = false; director.shot = null; pickedId = null; syncButtons(); renderPanel(true);
+    history.push({ type: 'follow', text: '镜头跟上了 ' + nameOf(c) + '。', time: engine.time, date: new Date().toISOString() }); save();
+  }
+  function watchAuto(say) { focus = { mode: 'auto', species: null }; freeCam = false; director.shot = null; director.refreshAt = 0; syncButtons(); renderPanel(true); save(); if (say) notice('镜头交给自动导播了。'); }
+  const focusSpecies = () => focus.mode === 'species' ? focus.species : focus.mode === 'auto' && director.shot ? director.shot.species : null;
 
   /* ---------------- events, notices ---------------- */
   function notice(text, ms = 5200) {
@@ -317,7 +450,14 @@
   const GLOBAL_EVENTS = new Set(['law', 'power', 'stage', 'species', 'longer', 'spore', 'first-feed', 'terrain', 'milestone']);
   function collectEvents(announce = true) {
     for (const ev of engine.drainEvents()) {
-      const mine = followId !== null && (ev.who === followId || ev.kin === followId);
+      if (announce) considerCut(ev);
+      let mine;
+      if (focus.mode === 'creature') mine = followId !== null && (ev.who === followId || ev.kin === followId);
+      else { // watching a population: of its own news, only the hunts (one notice a minute at most) — not every birth and death
+        const sp = focusSpecies();
+        mine = ev.type === 'predation' && sp !== null && Array.isArray(ev.sp) && ev.sp.includes(sp) && renderTime - director.huntNote > 60;
+        if (mine) director.huntNote = renderTime;
+      }
       if (!mine && !GLOBAL_EVENTS.has(ev.type)) continue; // the world is big; only keep what matters to the story
       if (ev.type === 'elder' && !mine) continue;
       history.push({ type: ev.type, text: ev.text, time: ev.time, date: new Date().toISOString() });
@@ -473,7 +613,8 @@
   $('feedBtn').addEventListener('click', manualFeed);
   $('expandBtn').addEventListener('click', () => setMode('observatory'));
   $('collapseBtn').addEventListener('click', () => setMode('porthole'));
-  $('followBtn').addEventListener('click', () => { freeCam = !freeCam; if (!freeCam && cam.z < 0.25) cam.z = 0.45; syncButtons(); });
+  $('followBtn').addEventListener('click', () => { freeCam = !freeCam; if (!freeCam && cam.z < 0.25) cam.z = 0.45; director.refreshAt = 0; syncButtons(); });
+  $('autoBtn').addEventListener('click', () => { if (focus.mode === 'auto' && !freeCam) return; watchAuto(false); if (cam.z < 0.25) cam.z = 0.45; });
   const fitZoom = () => Math.min((width - 340) / W, (height - 60) / H) * 0.95;
   $('fitBtn').addEventListener('click', () => { freeCam = true; cam.x = W / 2; cam.y = H / 2; cam.z = fitZoom(); syncButtons(); });
   const openJournal = () => host ? host.openJournal() : window.open('journal.html');
@@ -493,7 +634,7 @@
     const t = $('title'); if (t.contentEditable !== 'true') return; t.contentEditable = 'false';
     const name = t.textContent.trim().slice(0, 24); if (name) { tank.name = name; if (host) host.renameTank(name); } caption();
   });
-  function syncButtons() { $('followBtn').classList.toggle('on', !freeCam); }
+  function syncButtons() { $('followBtn').classList.toggle('on', !freeCam); $('autoBtn').classList.toggle('on', !freeCam && focus.mode === 'auto'); }
 
   function setMode(m) {
     if (m === mode) return;
@@ -1047,7 +1188,7 @@
     }
   }
   /* Every particle is made of a byte; typed food shows its own character (a random one from its key category). */
-  const PARTICLE_COLOR = { plankton: '#c4e0aa', photon: '#fff6d0', dust: '#d2c0ee', flesh: '#f0a6b0', bait: '#d9a861', light: '#fff2c8' };
+  const PARTICLE_COLOR = { plankton: '#c4e0aa', photon: '#fff6d0', dust: '#d2c0ee', flesh: '#f0a6b0', prey: '#f2a99a', bait: '#d9a861', light: '#fff2c8' };
   function drawParticle(kind, v, s) {
     ctx.fillStyle = PARTICLE_COLOR[kind] || '#ecd8a2';
     if (kind === 'letter' || kind === 'digit' || kind === 'symbol') ctx.fillText(String.fromCharCode(v), 0, 0);
@@ -1057,6 +1198,9 @@
     else if (kind === 'bait') { ctx.beginPath(); ctx.moveTo(-3 * s, -1.5 * s); ctx.lineTo(2.5 * s, -2.5 * s); ctx.lineTo(3 * s, 1.5 * s); ctx.lineTo(-2 * s, 2.5 * s); ctx.closePath(); ctx.fill(); }
     else if (kind === 'plankton' || kind === 'dust' || kind === 'light') { ctx.beginPath(); ctx.arc(0, 0, (kind === 'light' ? 2.4 : 1.8) * s, 0, 6.28); ctx.fill(); }
     else if (kind === 'flesh') { ctx.beginPath(); ctx.ellipse(0, 0, 2.8 * s, 2.2 * s, .5, 0, 6.28); ctx.fill(); }
+    else if (kind === 'prey') { // a whole small creature, curled up in the vacuole
+      ctx.globalAlpha *= .8; ctx.beginPath(); ctx.ellipse(0, 0, 5 * s, 3.8 * s, .6, 0, 6.28); ctx.fill();
+      ctx.fillStyle = '#7a3f44'; ctx.beginPath(); ctx.arc(.8 * s, -.4 * s, 1.3 * s, 0, 6.28); ctx.fill(); }
     else { ctx.beginPath(); ctx.ellipse(0, 0, 2.6 * s, 2 * s, .4, 0, 6.28); ctx.fill(); }
   }
   function drawFood(t, detail) {
@@ -1103,7 +1247,7 @@
       }
       const k = 1 - it.t;
       ctx.strokeStyle = `hsla(${h},60%,88%,${.3 * k * alpha})`; ctx.lineWidth = px;  // the vacuole around it
-      ctx.beginPath(); ctx.arc(x, y, 6 * px * (.6 + .4 * k), 0, 6.28); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, (it.kind === 'prey' ? 10 : 6) * px * (.6 + .4 * k), 0, 6.28); ctx.stroke();
       ctx.save(); ctx.translate(x, y); const sc = Math.max(.35, 1 - .75 * it.t); ctx.scale(sc, sc);
       ctx.globalAlpha = alpha * (.15 + .85 * k);
       drawParticle(it.kind, it.v, px * .8);
@@ -1391,6 +1535,15 @@
     }
   }
 
+  /** The branch the camera is on: a faint dashed ring around where most of it is, with its name. */
+  function drawGroupMarker(cl, speciesId) {
+    const px = 1 / cam.z, sp = engine.speciesOf(speciesId), r = cl.r + Math.sin(renderTime * 1.5) * 4 * px;
+    ctx.strokeStyle = `hsla(${sp ? sp.hue : 168},50%,82%,.38)`; ctx.lineWidth = 1.2 * px;
+    ctx.setLineDash([3 * px, 7 * px]); ctx.beginPath(); ctx.arc(cl.x, cl.y, r, 0, 6.28); ctx.stroke(); ctx.setLineDash([]);
+    ctx.font = `500 ${12 * px}px "Segoe UI", "Microsoft YaHei", sans-serif`; ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(236,246,240,.8)'; ctx.fillText(`「${sp ? sp.name : '?'}」`, cl.x, cl.y - r - 6 * px);
+  }
+
   function draw() {
     if (!engine) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1427,6 +1580,13 @@
         continue;
       }
       const f = clamp(e.age / e.life, 0, 1), px = 1 / z;
+      if (e.type === 'devour') { // swallowed whole: a ring closing in, and a few motes pulled after it
+        const ease = 1 - Math.pow(1 - f, 2);
+        ctx.strokeStyle = `hsla(${e.hue},65%,80%,${(1 - f) * .6})`; ctx.lineWidth = 1.8 * px;
+        ctx.beginPath(); ctx.arc(e.x, e.y, 6 + (1 - ease) * 54, 0, 6.28); ctx.stroke();
+        for (let i = 0; i < 8; i++) { const a = i * .785 + f * 2, d = 6 + (1 - ease) * 70; ctx.fillStyle = `hsla(${e.hue + 15},80%,86%,${(1 - f) * .65})`; ctx.beginPath(); ctx.arc(e.x + Math.cos(a) * d, e.y + Math.sin(a) * d, 1.7 * Math.max(1, px * .7), 0, 6.28); ctx.fill(); }
+        continue;
+      }
       if (e.type === 'dust') {
         for (let i = 0; i < 14; i++) {
           const a = i * 2.4, d = f * (30 + rand(i) * 50);
@@ -1448,9 +1608,17 @@
     }
     ctx.globalAlpha = 1;
     drawDroppedByte(t);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); drawMurk(); worldTransform();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); drawMurk();
+    if (director.fade > 0) { ctx.fillStyle = `rgba(2,9,12,${Math.min(1, director.fade * 1.4)})`; ctx.fillRect(0, 0, width, height); } // (a far cut)
+    worldTransform();
     if (mode === 'observatory') {
-      const s = star(); if (s && visible(s.x, s.y, 50)) drawMarker(s, '主角', true);
+      const s = focus.mode === 'creature' ? star() : null;
+      if (s && visible(s.x, s.y, 50)) drawMarker(s, '焦点', true);
+      const sh = director.shot;
+      if (!s && sh) {
+        if (sh.kind === 'event') { const c = engine.creatureById(sh.who); if (c && visible(c.x, c.y, 50)) drawMarker(c, null, true); }
+        else if (sh.cluster && visible(sh.cluster.x, sh.cluster.y, sh.cluster.r)) drawGroupMarker(sh.cluster, sh.species);
+      }
       const p = engine.creatureById(pickedId); if (p && p !== s && visible(p.x, p.y, 50)) drawMarker(p, null, false);
     }
   }
@@ -1488,21 +1656,47 @@
     const sources = diet.shares ? Object.entries(diet.shares).filter(([, v]) => v >= 0.05).sort((a, b) => b[1] - a[1]).map(([k, v]) => sourceName(k) + ' ' + Math.round(v * 100) + '%').join(' · ') : '吃得还不多';
     card.append(el('h3', '', title), who, meta, dna, el('p', 'prog', prog.length ? '本能：' + prog.join(' → ') : '本能：（还读不出任何指令，只能随水漂）'), el('p', 'prog', shapeText(c)),
       el('p', 'diet', `食性：${diet.label}${diet.shares ? '（主动获取 ' + Math.round(diet.active * 100) + '%）' : ''} · ${sources}${c.held.length ? ' · 体内正在消化 ' + c.held.length + ' 粒' : ''}`));
-    if (!isStar) {
-      const btn = el('button', 'adopt', '认领它为主角');
-      btn.addEventListener('click', () => { followId = c.id; adopted = true; freeCam = false; syncButtons(); pickedId = null; renderPanel(true);
-        history.push({ type: 'follow', text: '你认领了 ' + nameOf(c) + ' 作为主角。', time: engine.time, date: new Date().toISOString() }); save(); });
-      card.append(btn);
+    const row = el('div', 'focus-row');
+    const button = (text, fn) => { const b = el('button', 'adopt', text); b.addEventListener('click', fn); row.append(b); };
+    if (!isStar) button('镜头跟它', () => watchCreature(c));
+    if (focusSpecies() !== c.species || focus.mode !== 'species') button('镜头跟这一支', () => watchSpecies(c.species));
+    if (isStar) button('交给自动导播', () => watchAuto(false));
+    card.append(row);
+  }
+  /** The top card in the observatory: what the camera is on. A branch (auto or chosen) or one creature. */
+  function focusCard(card) {
+    if (focus.mode === 'creature') { creatureCard(card, star(), '镜头焦点 · 这一只', true); return; }
+    card.replaceChildren();
+    const sh = director.shot, spId = focusSpecies(), sp = spId !== null && engine.speciesOf(spId);
+    card.append(el('h3', '', focus.mode === 'auto' ? '镜头焦点 · 自动导播' : '镜头焦点 · 这一支'));
+    if (!sp) { card.append(el('p', 'meta', '导播正在找镜头……')); return; }
+    const row = engine.getSummary().speciesAlive.find(a => a.id === spId);
+    const dot = el('span', 'dot'); dot.style.background = `hsl(${sp.hue},55%,70%)`; dot.style.boxShadow = `0 0 8px hsl(${sp.hue},60%,60%)`;
+    const who = el('div', 'who'); who.append(dot, el('span', '', `「${sp.name}」一支`));
+    const parent = sp.parent ? (engine.speciesOf(sp.parent) || { name: '更早的物种' }).name : null;
+    card.append(who, el('p', 'meta', `现存 ${row ? row.count : 0} 位 · 出现于${worldClock(sp.born)}${parent ? ' · 来自「' + parent + '」' : ' · 始祖一支'}`));
+    if (row) card.append(el('p', 'diet', '食性：' + (isDigital() ? row.diet.label.replace('浮游猎手', '算力猎手').replace('随波吸收', '随流吸收').replace(/浮游生物/g, '算力包') : row.diet.label)));
+    const rep = sh && sh.cluster ? sh.cluster.rep : engine.creatures.find(c => c.species === spId);
+    if (rep) {
+      const prog = engine.describeProgram(rep.genome);
+      card.append(el('p', 'prog', '典型的一只：' + (prog.length ? prog.join(' → ') : '还读不出指令')), el('p', 'prog', shapeText(rep)));
     }
+    const hunts = engine.foodWeb.filter(w => w[0] === spId).reduce((a, w) => a + w[2], 0), hunted = engine.foodWeb.filter(w => w[1] === spId).reduce((a, w) => a + w[2], 0);
+    if (hunts || hunted) card.append(el('p', 'diet', `捕食：吞下过 ${hunts} 只 · 被吞过 ${hunted} 只`));
+    if (focus.mode === 'auto' && sh) card.append(el('p', 'meta why', '导播：' + sh.why + (sh.kind === 'event' && sh.label ? ' · ' + sh.label : '')));
+    const btns = el('div', 'focus-row');
+    const button = (text, fn) => { const b = el('button', 'adopt', text); b.addEventListener('click', fn); btns.append(b); };
+    if (focus.mode === 'auto') button('就看这一支', () => watchSpecies(spId)); else button('交给自动导播', () => watchAuto(false));
+    card.append(btns);
   }
   let lastPanel = 0;
   function renderPanel(force) {
     if (mode !== 'observatory') return;
     const now = performance.now(); if (!force && now - lastPanel < 1000) return; lastPanel = now;
-    creatureCard($('starCard'), star(), adopted ? '你认领的主角' : '主角（镜头跟着它）', true);
-    const pick = engine.creatureById(pickedId);
-    $('pickCard').hidden = !pick || pick.id === followId;
-    if (pick && pick.id !== followId) creatureCard($('pickCard'), pick, '你点选的这一只', false);
+    focusCard($('starCard'));
+    const pick = engine.creatureById(pickedId), same = pick && focus.mode === 'creature' && pick.id === followId;
+    $('pickCard').hidden = !pick || same;
+    if (pick && !same) creatureCard($('pickCard'), pick, '你点选的这一只', false);
     const s = engine.getSummary();
     $('speciesCount').textContent = `${s.speciesAlive.length} 个现存 · 共 ${s.population} 位`;
     const list = $('speciesList'); list.replaceChildren();
@@ -1514,10 +1708,9 @@
       fill.style.width = Math.round(sp.count / max * 100) + '%'; fill.style.background = `hsl(${sp.hue},50%,62%)`; bar.append(fill);
       const mid = el('div'); mid.append(name, bar);
       li.append(dot, mid, el('span', 'n', String(sp.count)));
-      li.addEventListener('click', () => { // fly to the biggest group of this species
-        const members = engine.creatures.filter(c => c.species === sp.id); if (!members.length) return;
-        freeCam = true; syncButtons(); cam.x = members.reduce((a, c) => a + c.x, 0) / members.length; cam.y = members.reduce((a, c) => a + c.y, 0) / members.length;
-      });
+      if (sp.id === focusSpecies()) li.classList.add('watched');
+      li.title = '镜头跟这一支';
+      li.addEventListener('click', () => watchSpecies(sp.id)); // the camera goes to where most of it is, and stays with it
       list.append(li);
     }
     drawChart();
@@ -1679,15 +1872,16 @@
     // Companionship: while the computer is awake and unlocked — even if you are only watching a video — a little light drifts down.
     if (climate.present) {
       companionAcc += elapsed;
-      if (companionAcc >= 120) { companionAcc = 0; const s0 = star(); if (s0) engine.feed(s0.x + (Math.random() - .5) * 120, s0.y - 110, 1, 'light'); }
+      if (companionAcc >= 120) { companionAcc = 0; const s0 = star() || director.target; if (s0) engine.feed(s0.x + (Math.random() - .5) * 120, s0.y - 110, 1, 'light'); }
     }
     ensureFollow(false);
-    // Camera: follow the protagonist smoothly unless the user is exploring freely.
-    const s = star();
+    // Camera: onto whatever the focus is (see the director), smoothly, unless the user is exploring freely.
+    const s = directCamera(false);
     if (s && (mode === 'porthole' || !freeCam)) {
       const k = 1 - Math.exp(-elapsed * (mode === 'porthole' ? 1.2 : 2));
       cam.x += (s.x - cam.x) * k; cam.y += (s.y - cam.y) * k;
     }
+    if (director.fade > 0) director.fade = Math.max(0, director.fade - elapsed * 1.8);
     for (const c of engine.creatures) {
       if (!visible(c.x, c.y, 100)) { trails.delete(c.id); continue; }
       if (!trails.has(c.id)) trails.set(c.id, []);
@@ -1699,8 +1893,17 @@
   }
   function caption() {
     const s = engine.getSummary(), c = star();
-    $('caption').textContent = s.stage.index < 2 ? `${s.stage.name} · 再吃 ${Math.ceil(s.stage.toNext)} 粒长成「${s.stage.next}」`
-      : `${c ? nameOf(c) + ' · 第 ' + c.generation + ' 代' + (engine.map ? ' · ' + placeName(c.x, c.y) : '') : ''} ｜ 全世界 ${s.population} 位 · ${s.speciesAlive.length} 个物种`;
+    const world = `全世界 ${s.population} 位 · ${s.speciesAlive.length} 个物种`, sh = director.shot;
+    let text;
+    if (s.stage.index < 2) text = `${s.stage.name} · 再吃 ${Math.ceil(s.stage.toNext)} 粒长成「${s.stage.next}」`;
+    else if (focus.mode === 'creature') text = `${c ? nameOf(c) + ' · 第 ' + c.generation + ' 代' + (engine.map ? ' · ' + placeName(c.x, c.y) : '') : ''} ｜ ${world}`;
+    else if (sh && sh.kind === 'event' && focus.mode === 'auto') text = `导播 · ${sh.label || sh.why}`;
+    else {
+      const spId = focusSpecies(), sp = spId !== null && engine.speciesOf(spId), row = sp && s.speciesAlive.find(a => a.id === spId);
+      const at = sh && sh.cluster && engine.map ? ' · ' + placeName(sh.cluster.x, sh.cluster.y) : '';
+      text = sp ? `${focus.mode === 'auto' ? '导播 · ' : ''}「${sp.name}」一支 ${row ? row.count : 0} 位${at} ｜ ${world}` : world;
+    }
+    $('caption').textContent = text;
     if (document.activeElement !== $('title')) $('title').textContent = (mode === 'observatory' ? '观察台 · ' + tank.name : tank.name) + (speed === 4 ? ' · 4×' : '');
     $('meters').replaceChildren(...METERS.filter(m => climate.available[m.k]).map(m => {
       const sp = el('span', '', m.name + ' ' + fmtRaw(m.k, climate.raw[m.k])); sp.style.color = climate.enabled ? stressColor(climate.stress[m.k]) : '#9dbbb0'; return sp;
@@ -1748,6 +1951,7 @@
       });
       host.onMode(m => { if (m !== mode) setMode(m); });
       if (host.onIntro) host.onIntro(() => showIntro());
+      if (host.onCamera) host.onCamera(m => { if (m === 'auto') watchAuto(true); });
       if (host.onView) host.onView(v => { view = v; });
       window.addEventListener('error', e => host.diag && host.diag('error', String(e.message).slice(0, 300) + ' @' + (e.lineno || '?')));
     }
@@ -1783,6 +1987,6 @@
       lastFrame = now; draw(); lastDrawn = performance.now();
     };
     requestAnimationFrame(frame);
-    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; } }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); }
+    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; }, watchSpecies, watchAuto, director, cam }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); Object.defineProperty(window.bitlingDebug, 'focus', { get: () => focus }); }
   })();
 })();

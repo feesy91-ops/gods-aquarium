@@ -28,12 +28,15 @@
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const BASES = 'ACGT';
   const STATES = ['drift', 'swim', 'rest', 'dormant', 'divide', 'fade'];
-  const EFFECTS = ['birth', 'eat', 'ripple', 'split', 'dust', 'spark', 'power'];
-  const FOOD_KINDS = ['letter', 'digit', 'space', 'symbol', 'manual', 'plankton', 'click', 'light', 'bait', 'photon', 'dust', 'flesh'];
+  const EFFECTS = ['birth', 'eat', 'ripple', 'split', 'dust', 'spark', 'power', 'devour'];
+  const FOOD_KINDS = ['letter', 'digit', 'space', 'symbol', 'manual', 'plankton', 'click', 'light', 'bait', 'photon', 'dust', 'flesh', 'prey'];
   const CARE_KINDS = new Set(['letter', 'digit', 'space', 'symbol', 'manual', 'click', 'light', 'bait']);
-  const BASE_ENERGY = { plankton: 6, photon: 3, dust: 4, flesh: 6, letter: 8, digit: 8, space: 8, symbol: 8, manual: 7, click: 7, light: 6, bait: 7 };
+  const BASE_ENERGY = { plankton: 6, photon: 3, dust: 4, flesh: 6, prey: 20, letter: 8, digit: 8, space: 8, symbol: 8, manual: 7, click: 7, light: 6, bait: 7 };
   const SYMBOL_BYTES = [...Array(15).keys()].map(i => 0x21 + i).concat([0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x7b, 0x7c, 0x7d, 0x7e]);
-  const INCOME_KEYS = ['plankton', 'photon', 'dust', 'flesh', 'care', 'active', 'passive'];
+  const INCOME_KEYS = ['plankton', 'photon', 'dust', 'flesh', 'prey', 'care', 'active', 'passive'];
+  // Predation (0.14): a cell can swallow a neighbour only if it is this much larger; the young are left alone for a while;
+  // a branch this small is too scarce to be hunted (prey that is rare is hard to find).
+  const PREY_RATIO = 1.25, PREY_MIN_AGE = 12, PREY_REFUGE = 5, MAX_FOODWEB = 300;
 
   /* ---------- the laws of chemistry ----------
    * Written by a person (or an agent). Every value is bounded so a rewrite can change the world but not break it. */
@@ -52,7 +55,8 @@
     biteFloor:    { name: '被吸的底线',   value: 10,   min: 0,   max: 50,  note: '能量低于这条线就不会再被吸，所以不会被吸死' },
     photonRate:   { name: '光子产生速度', value: 2.0,  min: 0,   max: 10,  note: '每秒；会乘上 GPU 带来的光照强度' },
     dustPerDeath: { name: '光尘数量',     value: 16,   min: 0,   max: 40,  note: '一个个体寿终时留下多少粒基因组碎片' },
-    shapeEffect:  { name: '形态的物理作用', value: 1, min: 0, max: 2,   note: '体形对速度、转向、接触面和维持成本的影响有多大；0 = 形态只是外观' }
+    shapeEffect:  { name: '形态的物理作用', value: 1, min: 0, max: 2,   note: '体形对速度、转向、接触面和维持成本的影响有多大；0 = 形态只是外观' },
+    predation:    { name: '捕食',         value: 0, min: 0, max: 2,   note: '0 = 从不吞下同伴；1 = 吸附到比自己小一圈（半径小约 1/5）的同伴时，有机会把它整个吞下；2 = 更容易得手。刚出生的和太稀少的一支不会被吃' }
   };
   const lawDefaults = () => Object.fromEntries(Object.entries(LAWS).map(([k, v]) => [k, v.value]));
   const popcount8 = x => { x = x - ((x >> 1) & 0x55); x = (x & 0x33) + ((x >> 2) & 0x33); return (x + (x >> 4)) & 0x0f; };
@@ -68,7 +72,7 @@
     barrier: { name: '隔离', cooldown: 300 }   // { x1, y1, x2, y2 }: a temporary wall for 30 minutes
   };
   const SOURCE_RE = /^(user|agent:[A-Za-z0-9_.\-]{1,40})$/;
-  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone'];
+  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation'];
 
   /* ---------- the genetic code ----------
    * The first two bases of a codon pick one of 16 families; in most families the third base is silent
@@ -449,6 +453,7 @@
       this.climate = { temp: 0.3, murk: 0.3, glare: 0.3, turb: 0, flux: 0.2 }; this._climateDerive();
       this.cooldowns = { bait: 0, current: 0, light: 0, barrier: 0 }; this.baits = []; this.lights = []; this.barriers = []; this.godLog = [];
       this.laws = lawDefaults(); this.photonAcc = 0; this.lawLog = [];
+      this.predations = 0; this.foodWeb = []; this._spN = new Map(); // foodWeb: [predator species, prey species, times, first, last]
       this.universe = options && UNIVERSES[options.universe] ? options.universe : 'carbon';
       this.code = CODES[this.universe];
       if (savedState !== null && savedState !== undefined) { this._restore(savedState); return; }
@@ -467,6 +472,7 @@
       });
       // The first byte: one the keeper dropped in (any single-byte character), or one the water rolled.
       this.lineage = typeof options.lineage === 'string' && LINEAGE_RE.test(options.lineage.trim()) ? options.lineage.trim() : '微光';
+      if (options.predation === true) this.laws.predation = 1;
       const chosen = Number.isInteger(options.founderByte) && options.founderByte >= 0 && options.founderByte <= 255 ? options.founderByte : null;
       let genome = '';
       if (chosen !== null) genome = this.code.fromByte(chosen);
@@ -585,6 +591,7 @@
       once('diet-flesh', c => share(c, 'flesh') > 0.3, c => `第一个以同类遗骸为食的生命：${nm(c)}。`);
       once('diet-photon', c => share(c, 'photon') > 0.4, c => `第一个追着光过活的生命：${nm(c)}。`);
       once('diet-dust', c => share(c, 'dust') > 0.3, c => `第一个靠吃光尘过活的生命：${nm(c)}。`);
+      once('diet-prey', c => share(c, 'prey') > 0.3, c => `第一个以捕食为生的生命：${nm(c)}。`);
       if (this.map) {
         once('dead-water', c => this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r), c => `第一次有生命游进了死水：${nm(c)}。`);
         once('hot-spring', c => this.map.springs.some(s => this._load('cores', s.core) > 0.75 && (c.x - s.x) ** 2 + (c.y - s.y) ** 2 < 140 * 140), c => `第一次有生命待在最忙的核心温泉旁：${nm(c)}。`);
@@ -614,10 +621,10 @@
         lifespan: 3600 * this._range(0.8, 1.2), phase: this._range(0, TAU), state: 'drift', generation,
         splitProgress: 0, eaten: 0, children: 0, pc: 0, tickTimer: this._range(0, TICK), transferCooldown: 120,
         fade: 0, elder: false, mutations, reach: 0, held: [], flash: 0,
-        income: { plankton: 0, photon: 0, dust: 0, flesh: 0, care: 0, active: 0, passive: 0 }
+        income: { plankton: 0, photon: 0, dust: 0, flesh: 0, prey: 0, care: 0, active: 0, passive: 0 }
       };
     }
-    _emit(type, text, who = null, kin = null) { this._events.push({ type, text, time: this.time, who, kin }); if (this._events.length > 200) this._events.shift(); }
+    _emit(type, text, who = null, kin = null, sp = null) { const e = { type, text, time: this.time, who, kin }; if (sp) e.sp = sp; this._events.push(e); if (this._events.length > 200) this._events.shift(); }
     _effect(type, x, y, hue, life) { this.effects.push({ type, x, y, hue, age: 0, life }); if (this.effects.length > 300) this.effects.shift(); }
 
     /* ---------- replication with errors ---------- */
@@ -1152,12 +1159,47 @@
       // Nothing loose within reach: the grab lands on a neighbour instead and pulls a little of it away.
       const o = this._nearestKin(c, c.radius + c.reach + 40);
       if (!o || Math.hypot(o.x - c.x, o.y - c.y) > c.radius + c.reach + o.radius + 2) return;
-      if (o.energy <= L.biteFloor || o.fade > 0 || o.splitProgress > 0) return;
+      if (o.devoured || o.fade > 0 || o.splitProgress > 0) return;
+      if (L.predation > 0 && this._canSwallow(c, o) && this._random() < this._catchChance(c, o)) { this._swallow(c, o); return; }
+      if (o.energy <= L.biteFloor) return;
       const bite = Math.min(L.biteSize, o.energy - L.biteFloor);
       o.energy -= bite;
       const pos = this._int(Math.max(1, o.genome.length - this.code.perByte + 1));
       c.held.push({ v: this.code.toByte(o.genome.slice(pos, pos + this.code.perByte)), kind: 'flesh', base: bite, t: 0, enter: 0, ox: o.x - c.x, oy: o.y - c.y, grabbed: true });
       this._effect('spark', (c.x + o.x) / 2, (c.y + o.y) / 2, 340, 1.2);
+    }
+    /* ---------- predation (a law, off unless the world allows it) ---------- */
+    _canSwallow(c, o) {
+      return c.radius >= o.radius * PREY_RATIO && o.age >= PREY_MIN_AGE && (this._spN.get(o.species) || 0) > PREY_REFUGE;
+    }
+    /** The chance a grab closes on prey: higher where prey is plentiful (a hunter finds and corners it), low where it is rare. */
+    _catchChance(c, o) {
+      let n = 0;
+      gridEach(this._cGrid, c.x, c.y, 320, k => { if (k !== c && !k.devoured && c.radius >= k.radius * PREY_RATIO) n++; });
+      return Math.min(0.9, this.laws.predation * 0.6 * (n * n) / (n * n + 16));
+    }
+    /** Swallow a neighbour whole. Its genome, broken into bytes, becomes one meal: how much the hunter gets from it depends
+     *  on how well its own templates fit those bytes (so prey can evolve to be hard to digest). */
+    _swallow(c, o) {
+      const pb = this.code.perByte, n = Math.max(1, Math.floor(o.genome.length / pb)), take = Math.min(24, n), bytes = [];
+      for (let i = 0; i < take; i++) { const at = Math.floor(i * n / take) * pb; bytes.push(this.code.toByte(o.genome.slice(at, at + pb))); }
+      const base = Math.min(50, BASE_ENERGY.prey * 0.6 + 0.3 * o.energy + 0.6 * n);
+      c.held.push({ v: bytes[0], bytes, kind: 'prey', base, t: 0, enter: 0, ox: o.x - c.x, oy: o.y - c.y, grabbed: true });
+      c.energy = Math.max(0, c.energy - this.laws.grabCost * 4);
+      c.eaten = Math.min(1000000, c.eaten + 1);
+      o.devoured = c.id;
+      this.predations++;
+      const key = this.foodWeb.find(w => w[0] === c.species && w[1] === o.species);
+      if (key) { key[2]++; key[4] = this.time; }
+      else {
+        this.foodWeb.push([c.species, o.species, 1, this.time, this.time]);
+        if (this.foodWeb.length > MAX_FOODWEB) { this.foodWeb.sort((a, b) => b[2] - a[2]); this.foodWeb.length = MAX_FOODWEB; }
+      }
+      const hue = (this.speciesOf(o.species) || { hue: 168 }).hue, nm = id => (this.speciesOf(id) || {}).name || '?';
+      this._effect('devour', o.x, o.y, hue, 2.2);
+      const what = c.species === o.species ? `「${nm(c.species)}」里有一只吞下了同类` : `「${nm(c.species)}」吞下了一只「${nm(o.species)}」`;
+      this._emit('predation', what + '。', c.id, o.id, [c.species, o.species]);
+      this._record('first-predation', '第一次有生命把另一只整个吞了下去：' + what + '。', c.id, c.species);
     }
     _gain(c, h, amount, active) {
       c.energy = Math.min(150, c.energy + amount);
@@ -1170,14 +1212,14 @@
       const i = c.held.findIndex(h => h.enter >= 1);
       if (i < 0) return; // nothing inside to break: no cost
       c.energy = Math.max(0, c.energy - L.breakCost);
-      const h = c.held.splice(i, 1)[0], m = matchOf(h.v, template);
+      const h = c.held.splice(i, 1)[0], m = h.bytes ? h.bytes.reduce((a, b) => a + matchOf(b, template), 0) / h.bytes.length : matchOf(h.v, template);
       this._gain(c, h, h.base * (L.breakBase + L.breakGain * m * m), true);
       c.flash = 1;
     }
     _expel(c) {
       if (!c.held.length) return;
       const h = c.held.shift();
-      const f = this._addParticle(h.kind === 'flesh' ? 'dust' : h.kind, c.x + Math.cos(c.heading) * (c.radius + 12), c.y + Math.sin(c.heading) * (c.radius + 12), 200, h.v);
+      const f = this._addParticle(h.kind === 'flesh' || h.kind === 'prey' ? 'dust' : h.kind, c.x + Math.cos(c.heading) * (c.radius + 12), c.y + Math.sin(c.heading) * (c.radius + 12), 200, h.v);
       if (f) { f.vx = Math.cos(c.heading) * 12; f.vy = Math.sin(c.heading) * 12; }
       c.energy = Math.max(0, c.energy - 0.01);
     }
@@ -1325,7 +1367,9 @@
       this._reserved = 0;
       for (const c of this.creatures) if (c.splitProgress > 0) this._reserved++;
       const dying = [];
+      if (this.laws.predation > 0) { this._spN.clear(); for (const c of this.creatures) this._spN.set(c.species, (this._spN.get(c.species) || 0) + 1); }
       for (const c of this.creatures.slice()) {
+        if (c.devoured) continue;
         const b = this.body(c);
         c.age += dt;
         c.phase = (c.phase + dt * 0.8) % TAU;
@@ -1417,7 +1461,8 @@
         }
       }
       if (this.food.some(f => f.eaten)) this.food = this.food.filter(f => !f.eaten);
-      for (const c of dying) this._die(c);
+      for (const c of dying) if (!c.devoured) this._die(c);
+      for (const c of this.creatures.slice()) if (c.devoured) this._die(c, 'eaten');
       if (this.time - this._censusAt >= 5) this._census();
       if (this.map && this.time - this._exploreAt >= 0.5) this._explore();
     }
@@ -1493,17 +1538,18 @@
     }
     getStage() { return stageOf(this.nurture); }
 
-    _die(c) {
+    _die(c, cause = 'age') {
       const i = this.creatures.indexOf(c);
       if (i === -1) return;
       this.creatures.splice(i, 1);
       this.deaths++;
+      const eaten = cause === 'eaten'; delete c.devoured;
       this.ancestry.push({ id: c.id, parentId: c.parentId, species: c.species, genome: c.genome, generation: c.generation, born: c.born, died: this.time, eaten: c.eaten, children: c.children });
       if (this.ancestry.length > MAX_ANCESTRY) this.ancestry.shift();
       const hue = (this.speciesOf(c.species) || { hue: 168 }).hue;
       this._effect('dust', c.x, c.y, hue, 5);
       // What is left is its genome, broken into bytes, drifting in the water: food for whoever can use it.
-      const pb = this.code.perByte, pieces = Math.min(this.laws.dustPerDeath, Math.ceil(c.genome.length / pb) + 2);
+      const pb = this.code.perByte, pieces = Math.min(eaten ? Math.ceil(this.laws.dustPerDeath / 4) : this.laws.dustPerDeath, Math.ceil(c.genome.length / pb) + 2); // (swallowed: most of it is inside the hunter)
       for (let i = 0; i < pieces; i++) {
         const at = (i * pb) % Math.max(1, c.genome.length);
         this._addParticle('dust', c.x + this._range(-30, 30), c.y + this._range(-30, 30), 400, this.code.toByte(c.genome.slice(at, at + pb)));
@@ -1517,7 +1563,7 @@
         this.creatures.push(spore);
         this._effect('birth', spore.x, spore.y, hue, 3.4);
         this._emit('spore', '最后一只化成光尘之前，留下了一粒孢子。新的生命从这里接着走。', c.id, spore.id);
-      } else this._emit('death', '它化成了光尘（第 ' + c.generation + ' 代，留下 ' + c.children + ' 个孩子）。', c.id);
+      } else if (!eaten) this._emit('death', '它化成了光尘（第 ' + c.generation + ' 代，留下 ' + c.children + ' 个孩子）。', c.id);
     }
 
     getSummary() {
@@ -1544,7 +1590,7 @@
 
     serialize() {
       return {
-        version: 9, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
+        version: 10, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
         totalFed: this.totalFed, deaths: this.deaths, mutations: this.mutations, transfers: this.transfers, nurture: this.nurture,
         vents: this.vents.map(v => ({ ...v })), spawnAcc: this.spawnAcc, photonAcc: this.photonAcc, cooldowns: { ...this.cooldowns },
         laws: { ...this.laws }, lawLog: this.lawLog.map(l => ({ ...l })),
@@ -1571,9 +1617,9 @@
         const err = new Error('这是旧版（v' + s.version + '）的存档，新版的生命从一个字节重新开始。旧存档会被原样保留。');
         err.oldVersion = s.version; throw err;
       }
-      object(s, '根节点', ['version', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
+      object(s, '根节点', ['version', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
         'firstFeed', 'firstGenome', 'longest', 'creatures', 'food', 'effects', 'disturbances', 'events', 'ancestry', 'species']);
-      if (![5, 6, 7, 8, 9].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
+      if (![5, 6, 7, 8, 9, 10].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
       // 0.8 saves (version 5) were all carbon worlds.
       this.universe = s.version === 5 ? 'carbon' : oneOf(s.universe, Object.keys(UNIVERSES), '宇宙类型');
       // 0.11 (version 7) worlds may live on a map of their computer.
@@ -1581,6 +1627,15 @@
       this.map = s.version >= 7 && s.map !== null && s.map.version === MAP_VERSION ? checkMap(s.map) : null;
       this.netAcc = s.version >= 7 ? number(s.netAcc, '海峡', 0, 5) : 0;
       this.lineage = s.version >= 8 ? text(s.lineage, '血脉名', 12) : '微光';
+      // 0.14 (version 10): how often something was swallowed, and who ate whom.
+      this.predations = 0; this.foodWeb = []; this._spN = new Map();
+      if (s.version >= 10) {
+        this.predations = number(s.predations, '捕食次数', 0, 1e9, true);
+        this.foodWeb = array(s.foodWeb, '食物网', 0, MAX_FOODWEB).map(w => {
+          const a = array(w, '食物网', 5, 5);
+          return [number(a[0], '食物网', 1, 1e9, true), number(a[1], '食物网', 1, 1e9, true), number(a[2], '食物网', 1, 1e9, true), number(a[3], '食物网', 0, 1e12), number(a[4], '食物网', 0, 1e12)];
+        });
+      }
       // 0.13 (version 9): which water has been explored, and which parts of the computer found.
       this.explored = new Uint8Array(FOG_COLS * FOG_ROWS); this.discovered = []; this._exploreAt = 0;
       if (s.version >= 9 && this.map) {
@@ -1675,10 +1730,12 @@
           tickTimer: number(c.tickTimer, '节拍', -1, 1), transferCooldown: number(c.transferCooldown, '转移间隔', 0, 300),
           fade: number(c.fade, '光尘', 0, 1), elder: bool(c.elder, '年长标记'), mutations: array(c.mutations, '突变记录', 0, 12).map(mutation),
           reach: number(c.reach, '伸出', 0, 200), flash: number(c.flash, '闪光', 0, 1),
-          held: array(c.held, '消化泡', 0, 8).map(raw => { const h = object(raw, '消化泡', ['v', 'kind', 'base', 't', 'enter', 'ox', 'oy', 'grabbed']);
-            return { v: number(h.v, '字节', 0, 255, true), kind: oneOf(h.kind, FOOD_KINDS, '粒子种类'), base: number(h.base, '粒子能量', 0, 50), t: number(h.t, '消化进度', 0, 1),
-              enter: number(h.enter, '吞入进度', 0, 1), ox: number(h.ox, '吞入位置', -500, 500), oy: number(h.oy, '吞入位置', -500, 500), grabbed: bool(h.grabbed, '吞入方式') }; }),
-          income: (() => { const inc = object(c.income, '能量来源', INCOME_KEYS), out = {}; for (const k of INCOME_KEYS) out[k] = number(inc[k], '能量来源', 0, 1e9); return out; })()
+          held: array(c.held, '消化泡', 0, 8).map(raw => { const h = object(raw, '消化泡', ['v', 'bytes', 'kind', 'base', 't', 'enter', 'ox', 'oy', 'grabbed']);
+            const out = { v: number(h.v, '字节', 0, 255, true), kind: oneOf(h.kind, FOOD_KINDS, '粒子种类'), base: number(h.base, '粒子能量', 0, 50), t: number(h.t, '消化进度', 0, 1),
+              enter: number(h.enter, '吞入进度', 0, 1), ox: number(h.ox, '吞入位置', -500, 500), oy: number(h.oy, '吞入位置', -500, 500), grabbed: bool(h.grabbed, '吞入方式') };
+            if (h.bytes !== undefined) out.bytes = array(h.bytes, '猎物的字节', 1, 24).map(b => number(b, '猎物的字节', 0, 255, true)); // a swallowed creature
+            return out; }),
+          income: (() => { const inc = object(c.income, '能量来源', INCOME_KEYS), out = {}; for (const k of INCOME_KEYS) out[k] = number(k === 'prey' && inc[k] === undefined ? 0 : inc[k], '能量来源', 0, 1e9); return out; })()
         };
       });
       this.food = array(s.food, '食物', 0, MAX_FOOD).map(raw => {
@@ -1699,9 +1756,11 @@
           dx: d.dx === undefined ? 0 : number(d.dx, '水流方向', -1, 1), dy: d.dy === undefined ? 0 : number(d.dy, '水流方向', -1, 1) };
       });
       this._events = array(s.events, '记录', 0, 200).map(raw => {
-        const e = object(raw, '记录', ['type', 'text', 'time', 'who', 'kin']);
+        const e = object(raw, '记录', ['type', 'text', 'time', 'who', 'kin', 'sp']);
         const id = (v, n) => v === null || v === undefined ? null : number(v, n, 1, maxId, true);
-        return { type: oneOf(e.type, EVENT_TYPES, '记录类型'), text: text(e.text, '记录文字', 300), time: number(e.time, '记录时间', 0, this.time + 0.001), who: id(e.who, '记录对象'), kin: id(e.kin, '记录对象') };
+        const out = { type: oneOf(e.type, EVENT_TYPES, '记录类型'), text: text(e.text, '记录文字', 300), time: number(e.time, '记录时间', 0, this.time + 0.001), who: id(e.who, '记录对象'), kin: id(e.kin, '记录对象') };
+        if (e.sp !== undefined) out.sp = array(e.sp, '记录物种', 2, 2).map(v => number(v, '记录物种', 1, 1e9, true)); // (predation: hunter's and prey's species)
+        return out;
       });
       this.ancestry = array(s.ancestry, '族谱', 0, MAX_ANCESTRY).map(raw => {
         const a = object(raw, '族谱', ['id', 'parentId', 'species', 'genome', 'generation', 'born', 'died', 'eaten', 'children']);
@@ -1726,16 +1785,16 @@
   /** Name a diet only after seeing it: where did this lineage's energy actually come from? */
   function dietOf(inc) {
     if (!inc) return { label: '还没定型', top: null, shares: null, active: 0 };
-    const food = inc.plankton + inc.photon + inc.dust + inc.flesh + inc.care;
+    const food = inc.plankton + inc.photon + inc.dust + inc.flesh + (inc.prey || 0) + inc.care;
     const active = inc.active / Math.max(1e-9, inc.active + inc.passive);
     if (food < 30) return { label: '还没定型', top: null, shares: null, active };
-    const shares = { plankton: inc.plankton / food, photon: inc.photon / food, dust: inc.dust / food, flesh: inc.flesh / food, care: inc.care / food };
+    const shares = { plankton: inc.plankton / food, photon: inc.photon / food, dust: inc.dust / food, flesh: inc.flesh / food, prey: (inc.prey || 0) / food, care: inc.care / food };
     const top = Object.keys(shares).reduce((a, b) => shares[b] > shares[a] ? b : a);
-    const names = { plankton: active > 0.4 ? '浮游猎手' : '随波吸收', photon: '光合者', dust: '食腐者', flesh: '寄生者', care: '靠你喂养' };
+    const names = { plankton: active > 0.4 ? '浮游猎手' : '随波吸收', photon: '光合者', dust: '食腐者', flesh: '寄生者', prey: '猎食者', care: '靠你喂养' };
     const mix = Object.keys(shares).filter(k => shares[k] >= 0.2).sort((x, y) => shares[y] - shares[x]).map(k => SOURCE_NAMES[k]).join(' + ');
     return { label: shares[top] >= 0.55 ? names[top] : '杂食（' + mix + '）', top, shares, active };
   }
-  const SOURCE_NAMES = { plankton: '浮游生物', photon: '光子', dust: '光尘', flesh: '同伴', care: '你喂的' };
+  const SOURCE_NAMES = { plankton: '浮游生物', photon: '光子', dust: '光尘', flesh: '同伴', prey: '猎物', care: '你喂的' };
 
   Object.assign(BitlingEngine, {
     WIDTH: W, HEIGHT: H, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, SOURCE_NAMES, UNIVERSES, CODES,
