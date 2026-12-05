@@ -1,7 +1,7 @@
 {
   "name": "bitling-desktop",
   "productName": "Bitling",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "上帝的鱼缸 · Bitling — a desktop aquarium of digital life that starts from one byte and evolves on your computer",
   "license": "MIT",
   "main": "src/main.js",

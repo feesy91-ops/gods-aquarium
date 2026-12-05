@@ -31,6 +31,16 @@ body.observatory .handle { font-size: 14px; }
   color: #cee8d7; text-align: center; pointer-events: none; transition: opacity .5s, transform .5s; }
 body.observatory .notice { left: calc(50% - 160px); bottom: 40px; font-size: 13px; }
 .notice.visible { opacity: 1; transform: translate(-50%, 0); }
+.stasis-badge { position: absolute; left: 10px; top: 34px; z-index: 4; border: 1px solid #f3d99a55; border-radius: 10px; padding: 2px 9px; font: inherit; font-size: 11px;
+  color: #f6e6bd; background: #2a241466; cursor: pointer; animation: stasisGlow 2.6s ease-in-out infinite; }
+.stasis-badge[hidden] { display: none; }
+@keyframes stasisGlow { 0%, 100% { box-shadow: 0 0 0 0 #f3d99a00; } 50% { box-shadow: 0 0 10px 1px #f3d99a55; } }
+.card .stasis-bar { height: 4px; border-radius: 2px; background: #9dcfc014; margin: 6px 0 4px; position: relative; overflow: hidden; }
+.card .stasis-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: #8fd8c0; }
+.card .stasis-bar.ripe i { background: #f0d38e; }
+.card ol.ideas { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: #c9e2d8; line-height: 1.55; }
+.card ol.ideas li { margin-bottom: 6px; }
+.card ol.ideas button.adopt { margin: 4px 0 0; padding: 3px 10px; font-size: 11.5px; display: block; }
 
 .panel { position: absolute; top: 48px; right: 12px; bottom: 12px; width: 300px; overflow-y: auto; z-index: 3;
   display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }

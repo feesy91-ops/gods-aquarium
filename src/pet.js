@@ -114,7 +114,7 @@
    * most common at its peak, and a timeline of firsts. Opened from the observatory. */
   const REGION_NAMES = { mem: '内存之海', cpu: '核心温泉', gpu: 'GPU 浅滩', disk: '硬盘水道', net: '网络海峡', dead: '死水' };
   const worldClock = sec => { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? `第 ${h} 小时 ${m} 分` : `第 ${m} 分钟`; };
-  const span = sec => { const h = Math.floor(sec / 3600), m = Math.round(sec % 3600 / 60); return h ? `${h} 小时 ${m} 分` : `${Math.max(1, m)} 分钟`; };
+  const span = sec => { const h = Math.floor(sec / 3600), m = Math.round(sec % 3600 / 60); return h ? (m ? `${h} 小时 ${m} 分` : `${h} 小时`) : `${Math.max(1, m)} 分钟`; };
   const portraits = new Map();
   function drawPortrait(cv, entry) {
     const size = cv.width, g = cv.getContext('2d'), body = engine.code.bodyOf(entry.face);
@@ -451,6 +451,11 @@
   function collectEvents(announce = true) {
     for (const ev of engine.drainEvents()) {
       if (announce) considerCut(ev);
+      if (ev.type === 'stasis') { // the tank has been quiet for a long time: nudge the god (see the engine's stasis)
+        history.push({ type: ev.type, text: ev.text, time: ev.time, date: new Date().toISOString() }); if (history.length > 150) history.shift();
+        if (announce) onStasis(ev);
+        continue;
+      }
       let mine;
       if (focus.mode === 'creature') mine = followId !== null && (ev.who === followId || ev.kin === followId);
       else { // watching a population: of its own news, only the hunts (one notice a minute at most) — not every birth and death
@@ -471,6 +476,58 @@
         if (c) bigMoment(c.x, c.y, look(c).hue);
       }
     }
+  }
+
+  /* ---------------- stasis: nothing new for a long time ----------------
+   * The engine decides when (an hour of quiet, then two, four…); here: a notice, a small badge on the corner window
+   * until you look, a tray notification, and in the observatory a card with how long it has been and what you could try. */
+  let stasisFlag = false, stasisSince = null;
+  function onStasis(ev) {
+    stasisFlag = true; stasisSince = engine.stasis.since;
+    $('stasisBadge').hidden = mode === 'observatory';
+    notice(`鱼缸已经平静了 ${span(engine.stasisReport().quiet)}，也许该你出手了。`, 15000);
+    if (host && host.stasis) host.stasis(ev.text);
+    renderPanel(true);
+  }
+  function checkStasisFlag() { // something new happened (or you acted): the badge goes away
+    if (stasisFlag && engine.stasis.since !== stasisSince) { stasisFlag = false; $('stasisBadge').hidden = true; }
+  }
+  function biggestSpecies() { const m = new Map(); let top = null, n = 0; for (const c of engine.creatures) { const k = (m.get(c.species) || 0) + 1; m.set(c.species, k); if (k > n) { n = k; top = c.species; } } return top; }
+  /** Point the camera at a place for a suggestion (and stop following, so it stays there). */
+  function lookAt(x, y, z) { freeCam = true; cam.x = x; cam.y = y; if (z) cam.z = z; syncButtons(); }
+  function stasisAction(key) {
+    if (key === 'feed') { manualFeed(); return; }
+    if (key === 'law:predation') {
+      const res = engine.amendLaw('predation', 1, 'user');
+      if (res.ok) { notice('捕食开启了：大得多的会有机会把小的整个吞下。', 6000); save(); renderLaws(); } else notice('没能开启捕食：' + res.reason + '。', 4000);
+      renderPanel(true); return;
+    }
+    if (mode !== 'observatory') setMode('observatory');
+    if (key === 'barrier') { const sp = biggestSpecies(); if (sp !== null) { const cl = clusterOf(sp); if (cl) lookAt(cl.x, cl.y, 0.6); } }
+    if (key === 'bait' && engine.map) { // the nearest region not yet found
+      const z = engine.map.zones.filter(z => !engine.isFound(z.kind, z.index)).sort((a, b) => Math.hypot(a.x + a.w / 2 - cam.x, a.y + a.h / 2 - cam.y) - Math.hypot(b.x + b.w / 2 - cam.x, b.y + b.h / 2 - cam.y))[0];
+      if (z) lookAt(z.x + z.w / 2, z.y + z.h / 2, 0.35);
+    }
+    if (key === 'light' && engine.map) { const z = engine.map.zones.find(z => z.kind === 'gpu' && engine.isFound('gpu', z.index)); if (z) lookAt(z.x + z.w / 2, z.y + z.h / 2, 0.4); }
+    selectTool(key);
+  }
+  function renderStasis() {
+    const card = $('stasisCard'); card.replaceChildren();
+    const h = el('h3', '', '演化动态'); h.append(el('small', '', '多久没有新变化了')); card.append(h);
+    if (!engine.records.some(r => r.kind === 'first-split')) { card.append(el('p', 'meta', '还在等第一次分裂。')); return; }
+    const r = engine.stasisReport(), ripe = r.quiet >= r.threshold;
+    card.append(el('p', 'meta', `上一次新变化：${r.quiet < 60 ? '刚刚' : dur(r.quiet) + '前'}${r.why ? ' · ' + r.why : ''}`));
+    const bar = el('div', 'stasis-bar' + (ripe ? ' ripe' : '')), fill = el('i'); fill.style.width = Math.round(clamp(r.quiet / r.threshold, 0, 1) * 100) + '%'; bar.append(fill); card.append(bar);
+    card.append(el('p', 'meta', ripe ? `已经平静了 ${span(r.quiet)}。也许该你出手了：` : `平静满 ${span(r.threshold)} 会提醒你。新的“第一次”、新站稳的一支、族群比例的大变化、你用神力或改定律，都会让它重新计时。`));
+    if (!ripe && !stasisFlag) return;
+    const list = el('ol', 'ideas');
+    const label = { feed: '投一点', 'law:predation': '开启捕食', barrier: '去划一道墙', bait: '去撒饵', light: '去打光', current: '去挪营养泉' };
+    for (const sg of r.suggestions) {
+      const li = el('li', '', sg.text);
+      if (label[sg.key]) { const b = el('button', 'adopt', label[sg.key]); b.addEventListener('click', () => stasisAction(sg.key)); li.append(b); }
+      list.append(li);
+    }
+    card.append(list);
   }
 
   /* ---------------- feeding ---------------- */
@@ -614,6 +671,7 @@
   $('expandBtn').addEventListener('click', () => setMode('observatory'));
   $('collapseBtn').addEventListener('click', () => setMode('porthole'));
   $('followBtn').addEventListener('click', () => { freeCam = !freeCam; if (!freeCam && cam.z < 0.25) cam.z = 0.45; director.refreshAt = 0; syncButtons(); });
+  $('stasisBadge').addEventListener('click', () => { setMode('observatory'); setTimeout(() => $('stasisCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 400); });
   $('autoBtn').addEventListener('click', () => { if (focus.mode === 'auto' && !freeCam) return; watchAuto(false); if (cam.z < 0.25) cam.z = 0.45; });
   const fitZoom = () => Math.min((width - 340) / W, (height - 60) / H) * 0.95;
   $('fitBtn').addEventListener('click', () => { freeCam = true; cam.x = W / 2; cam.y = H / 2; cam.z = fitZoom(); syncButtons(); });
@@ -641,8 +699,8 @@
     mode = m;
     if (m !== 'observatory') $('atlas').hidden = true;
     document.body.classList.toggle('observatory', m === 'observatory');
-    if (m === 'observatory') { freeCam = false; cam.z = 0.5; renderPanel(true); updatePowerButtons(); }
-    else { selectTool(null); freeCam = false; pickedId = null; cam.z = portholeZoom; const c = star(); if (c) { cam.x = c.x; cam.y = c.y; } }
+    if (m === 'observatory') { freeCam = false; cam.z = 0.5; $('stasisBadge').hidden = true; renderPanel(true); updatePowerButtons(); }
+    else { selectTool(null); freeCam = false; pickedId = null; cam.z = portholeZoom; const c = star(); if (c) { cam.x = c.x; cam.y = c.y; } if (stasisFlag) $('stasisBadge').hidden = false; }
     syncButtons();
     if (host) host.setMode(m);
   }
@@ -1694,6 +1752,7 @@
     if (mode !== 'observatory') return;
     const now = performance.now(); if (!force && now - lastPanel < 1000) return; lastPanel = now;
     focusCard($('starCard'));
+    renderStasis();
     const pick = engine.creatureById(pickedId), same = pick && focus.mode === 'creature' && pick.id === followId;
     $('pickCard').hidden = !pick || same;
     if (pick && !same) creatureCard($('pickCard'), pick, '你点选的这一只', false);
@@ -1929,7 +1988,7 @@
     const ancestry = engine.ancestry.slice(-80).map(a => ({ ...a, program: prog(a.genome), speciesName: (engine.speciesOf(a.species) || {}).name || '已消失的物种', hue: speciesHue(a.species) }));
     const dietBy = new Map(s.speciesAlive.map(a => [a.id, isDigital() ? a.diet.label.replace('浮游猎手', '算力猎手').replace('随波吸收', '随流吸收').replace(/浮游生物/g, '算力包') : a.diet.label]));
     const species = engine.species.slice(-60).map(sp => ({ ...sp, program: prog(sp.founder), diet: dietBy.get(sp.id) || null, parentName: sp.parent ? (engine.speciesOf(sp.parent) || {}).name || '更早的物种' : null }));
-    return { summary: s, living, ancestry, species, history: history.slice(-80), time: engine.time };
+    return { summary: s, living, ancestry, species, history: history.slice(-80), time: engine.time, stasis: engine.stasisReport() };
   }
 
   /* ---------------- start ---------------- */
@@ -1963,7 +2022,7 @@
     // The journal wants fresh news every 1.5 s while it is open; otherwise a snapshot every 15 s is plenty.
     let snapAt = -Infinity;
     setInterval(() => {
-      caption(); if (mode === 'observatory') renderPanel(false);
+      caption(); checkStasisFlag(); if (mode === 'observatory') renderPanel(false);
       const now = performance.now();
       if (host && (view.journal || now - snapAt > 15000)) { snapAt = now; host.snapshot(snapshot()); }
     }, 1500);
@@ -1987,6 +2046,6 @@
       lastFrame = now; draw(); lastDrawn = performance.now();
     };
     requestAnimationFrame(frame);
-    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; }, watchSpecies, watchAuto, director, cam }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); Object.defineProperty(window.bitlingDebug, 'focus', { get: () => focus }); }
+    if (!host) { Object.assign(window.bitlingDebug, { snapshot, renderPanel, recordPopulation, draw, simulate, setFreeCam: v => { freeCam = !!v; }, watchSpecies, watchAuto, director, cam, stasisAction }); Object.defineProperty(window.bitlingDebug, 'followId', { get: () => followId }); Object.defineProperty(window.bitlingDebug, 'focus', { get: () => focus }); }
   })();
 })();

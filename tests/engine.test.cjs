@@ -211,7 +211,7 @@ if (!QUICK) {
     for (let i = 0; i < 6; i++) e.nurtureBy(5);
     run(e, 600, typing);
     const snap = JSON.parse(JSON.stringify(e.serialize()));
-    assert.equal(snap.version, 10); assert.equal(snap.universe, u);
+    assert.equal(snap.version, 11); assert.equal(snap.universe, u);
     const back = new E(snap); assert.equal(back.universe, u); assert.deepEqual(back.serialize(), snap);
   }
   // 0.8 saves (version 5) had no universe field and were all carbon.
@@ -345,7 +345,7 @@ if (!QUICK) {
   const photons = e.food.filter(f => f.kind === 'photon');
   assert.ok(photons.length > 10 && photons.every(f => f.y < g.y + g.h + 600), 'light stays near the shallows');
   // Saved with the world; older saves have no map; null takes it away.
-  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 10);
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 11);
   const back = new E(snap); assert.equal(back.map.fingerprint, m.fingerprint); assert.deepEqual(back.serialize(), snap);
   const v6 = JSON.parse(JSON.stringify(cell().serialize())); v6.version = 6; delete v6.map; delete v6.netAcc;
   assert.equal(new E(v6).map, null);
@@ -380,7 +380,7 @@ if (!QUICK) {
   const top = e.atlas.slice().sort((x, y) => y.peak - x.peak)[0];
   assert.ok(top.peak > 0 && top.face.length > 0 && top.regions.length === 0, 'no map, so no regions');
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 10); assert.equal(snap.lineage, '七');
+  assert.equal(snap.version, 11); assert.equal(snap.lineage, '七');
   assert.deepEqual(new E(snap).serialize(), snap);
   // An older world opens its atlas without pretending its old firsts are news.
   const old = JSON.parse(JSON.stringify(e.serialize())); old.version = 7; delete old.atlas; delete old.records; delete old.censusAt; delete old.lineage;
@@ -504,8 +504,8 @@ if (!QUICK) {
   // Saved and restored exactly, prey in the belly included; and a v9 save (no prey income, no food web) still opens.
   e.spawnAcc = 0; // (isolate() switched ambient food off with a value no save would hold)
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 10); assert.deepEqual(new E(snap).serialize(), snap);
-  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb;
+  assert.equal(snap.version, 11); assert.deepEqual(new E(snap).serialize(), snap);
+  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb; delete v9.stasis;
   for (const k of v9.creatures) { delete k.income.prey; k.held = k.held.filter(h => h.kind !== 'prey'); }
   v9.events = v9.events.filter(x => !x.sp);
   const old = new E(v9); assert.equal(old.predations, 0); assert.equal(old.creatures[0].income.prey, 0);
@@ -517,6 +517,47 @@ if (!QUICK) {
   for (let i = 0; i < 200; i++) { f.step(0.05); f._grab(h); h.held = []; }
   assert.equal(f.predations, 0);
 }
+// 19. Stasis: after an hour with nothing new the keeper is nudged, then ever more rarely; anything new, or acting, resets the clock.
+{
+  const e = cell(); run(e, 3700, typing); // (over an hour, so the clock can be set an hour back)
+  assert.ok(e.records.some(r => r.kind === 'first-split'), 'life has started');
+  const bySp = () => { const m = new Map(); for (const c of e.creatures) { const x = m.get(c.species) || { n: 0 }; x.n++; m.set(c.species, x); } return m; };
+  const settle = () => { // pretend the present is the baseline, as if nothing had changed for a long time
+    const S = e.stasis, pop = e.creatures.length, m = bySp();
+    S.shares = [...m].map(([id, x]) => [id, Math.round(x.n / pop * 1000) / 1000]).filter(x => x[1] >= 0.02).sort((a, b) => b[1] - a[1]).slice(0, 40);
+    S.longest = e.creatures.reduce((a, c) => Math.max(a, c.genome.length), 0); S.notable = [...m].filter(([, x]) => x.n >= Math.max(8, pop * 0.05)).map(([id]) => id);
+    S.seen = e.time; e.drainEvents();
+  };
+  settle(); e.stasis.since = e.time - 1800; e._stasisCheck(bySp());
+  assert.ok(!e.drainEvents().some(x => x.type === 'stasis'), 'half an hour of quiet is not yet news');
+  e.stasis.since = e.time - 3601; e._stasisCheck(bySp());
+  const nudge = e.drainEvents().filter(x => x.type === 'stasis');
+  assert.equal(nudge.length, 1); assert.match(nudge[0].text, /平静了 1 小时/); assert.equal(e.stasis.alerts, 1); assert.equal(e.stasis.next, 7200);
+  e._stasisCheck(bySp()); assert.ok(!e.drainEvents().some(x => x.type === 'stasis'), 'not every census: next time after two hours of quiet');
+  const r = e.stasisReport();
+  assert.ok(r.quiet >= 3600 && r.suggestions.length >= 1 && r.suggestions.length <= 3, 'a few things to try');
+  assert.ok(r.suggestions.some(x => x.key === 'law:predation'), 'predation is off, so it is one of the ideas');
+  // Saved and restored with the clock; an older save starts the clock when it is opened.
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).stasis, e.stasis);
+  const v10 = JSON.parse(JSON.stringify(snap)); v10.version = 10; delete v10.stasis; const old = new E(v10);
+  assert.equal(old.stasis.since, old.time); assert.equal(old.stasis.alerts, 0);
+  // Acting resets it, and says so.
+  e.step(0.05); const c0 = e.creatures[0]; assert.equal(e.godPower('bait', { x: c0.x, y: c0.y }).ok, true);
+  e._stasisCheck(bySp());
+  assert.ok(e.time - e.stasis.since < 1 && /撒饵/.test(e.stasis.why) && e.stasis.next === 3600, 'your hand counts as a change: ' + e.stasis.why);
+  // So does a real shift in who is common.
+  settle(); e.step(0.05); e.stasis.seen = e.time; e.stasis.shares = [[999999, 1]]; e._stasisCheck(bySp());
+  assert.match(e.stasis.why, /族群的比例变了/);
+  // A lone byte (no split yet) is never "stuck": the clock waits for life to start.
+  const b = new E(); b.step(0.05); b._census(); b.stasis.since = -5000; b._census(); assert.ok(!b.drainEvents().some(x => x.type === 'stasis'));
+}
+if (!QUICK) { // over a long run, a fed tank keeps changing: nudges are rare
+  const e = new E(null, { seed: 3, founderByte: 0x41 }); for (let i = 0; i < 6; i++) e.nurtureBy(5);
+  run(e, 4 * 3600, typing);
+  console.log(`stasis over 4 h: ${e.stasis.alerts} nudges, quiet now ${Math.round((e.time - e.stasis.since) / 60)} min (${e.stasis.why})`);
+  assert.ok(e.stasis.alerts <= 2);
+}
+
 if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)
   for (const seed of [3, 8]) {
     const e = new E(null, { seed, predation: true, founderByte: 0x41 }); for (let i = 0; i < 6; i++) e.nurtureBy(5);

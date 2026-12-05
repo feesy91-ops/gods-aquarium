@@ -36,6 +36,11 @@
   const INCOME_KEYS = ['plankton', 'photon', 'dust', 'flesh', 'prey', 'care', 'active', 'passive'];
   // Predation (0.14): a cell can swallow a neighbour only if it is this much larger; the young are left alone for a while;
   // a branch this small is too scarce to be hunted (prey that is rare is hard to find).
+  // Stasis (0.15): when nothing new has happened for this long (world seconds), the keeper is nudged; then after 2×, 4×… as long.
+  // "New" = a first (any record), a branch growing into a real population or a real one dying out, the longest genome
+  // growing by a sixth, the mix of branches shifting by a third, or anyone (you or an agent) using a power or changing a law.
+  const STASIS_ALERT = 3600, STASIS_MAX = 8 * 3600, STASIS_DRIFT = 0.3;
+  const freshStasis = t => ({ since: t, why: '', notable: [], shares: [], longest: 0, seen: t, alerts: 0, next: STASIS_ALERT, primed: false });
   const PREY_RATIO = 1.25, PREY_MIN_AGE = 12, PREY_REFUGE = 5, MAX_FOODWEB = 300;
 
   /* ---------- the laws of chemistry ----------
@@ -72,7 +77,7 @@
     barrier: { name: '隔离', cooldown: 300 }   // { x1, y1, x2, y2 }: a temporary wall for 30 minutes
   };
   const SOURCE_RE = /^(user|agent:[A-Za-z0-9_.\-]{1,40})$/;
-  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation'];
+  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation', 'stasis'];
 
   /* ---------- the genetic code ----------
    * The first two bases of a codon pick one of 16 families; in most families the third base is silent
@@ -454,6 +459,7 @@
       this.cooldowns = { bait: 0, current: 0, light: 0, barrier: 0 }; this.baits = []; this.lights = []; this.barriers = []; this.godLog = [];
       this.laws = lawDefaults(); this.photonAcc = 0; this.lawLog = [];
       this.predations = 0; this.foodWeb = []; this._spN = new Map(); // foodWeb: [predator species, prey species, times, first, last]
+      this.stasis = freshStasis(0);
       this.universe = options && UNIVERSES[options.universe] ? options.universe : 'carbon';
       this.code = CODES[this.universe];
       if (savedState !== null && savedState !== undefined) { this._restore(savedState); return; }
@@ -540,6 +546,56 @@
       if (!before) this._emit('milestone', text, who);
       return true;
     }
+    /* ---------- stasis: has anything new happened lately? ---------- */
+    _stasisCheck(bySp) {
+      const S = this.stasis, pop = this.creatures.length, now = this.time;
+      if (!pop) return;
+      const nm = id => '「' + ((this.speciesOf(id) || {}).name || '?') + '」';
+      const shares = [...bySp].map(([id, e]) => [id, Math.round(e.n / pop * 1000) / 1000]).filter(x => x[1] >= 0.02).sort((a, b) => b[1] - a[1]).slice(0, 40);
+      const longest = this.creatures.reduce((m, c) => Math.max(m, c.genome.length), 0);
+      const living = this.records.some(r => r.kind === 'first-split'); // (a lone byte or cell has nothing to be stuck in yet)
+      const big = Math.max(8, pop * 0.05);
+      if (!S.primed || !living) { // first look (a new world, or an older one just opened): what is here now is the baseline
+        S.primed = true; S.shares = shares; S.longest = longest; S.seen = now; if (!living) S.since = now;
+        S.notable = [...bySp].filter(([, e]) => e.n >= big).map(([id]) => id).slice(0, 400); return;
+      }
+      let why = null;
+      const rec = this.records.filter(r => r.time > S.seen && !r.before).pop();
+      if (rec) why = rec.text.replace(/。$/, '');
+      const act = [...this.godLog, ...this.lawLog].filter(g => g.time > S.seen).pop();
+      if (act) why = (act.source === 'user' ? '你' : act.source.replace(/^agent:/, '')) + (act.power ? '用了「' + POWERS[act.power].name + '」' : '改了定律「' + LAWS[act.law].name + '」');
+      for (const [id, e] of bySp) if (e.n >= big && !S.notable.includes(id)) { S.notable.push(id); if (S.notable.length > 400) S.notable.shift(); why = why || `${nm(id)}长成了一支像样的族群（${e.n} 位）`; }
+      for (const id of S.notable.slice()) if (!bySp.has(id)) { S.notable.splice(S.notable.indexOf(id), 1); why = why || `${nm(id)}这一支没有了`; }
+      if (!why && longest >= S.longest * 1.15 && longest >= S.longest + 6) why = `最长的基因组长到了 ${longest} 个${this.code.unit}`;
+      if (!why) { // the mix of branches: half the summed difference in shares (0 = the same, 1 = nothing in common)
+        const was = new Map(S.shares), ids = new Set([...was.keys(), ...shares.map(x => x[0])]), now_ = new Map(shares);
+        let d = 0, most = null, md = 0;
+        for (const id of ids) { const x = Math.abs((was.get(id) || 0) - (now_.get(id) || 0)); d += x; if (x > md) { md = x; most = id; } }
+        if (d / 2 >= STASIS_DRIFT) why = `族群的比例变了：${nm(most)}从 ${Math.round((was.get(most) || 0) * 100)}% 变成了 ${Math.round((now_.get(most) || 0) * 100)}%`;
+      }
+      S.seen = now;
+      if (why) { S.since = now; S.why = why.slice(0, 200); S.shares = shares; S.longest = longest; S.next = STASIS_ALERT; return; }
+      if (now - S.since >= S.next) {
+        S.alerts++; S.next = Math.min(STASIS_MAX, S.next * 2);
+        const r = this.stasisReport(), q = Math.round(r.quiet / 60), h = Math.floor(q / 60), m = q % 60;
+        this._emit('stasis', `鱼缸已经平静了${h ? ' ' + h + ' 小时' : ''}${m ? ' ' + m + ' 分钟' : ''}：没有新的“第一次”，没有新的一支站稳，族群的比例也没怎么变（上一次变化：${S.why || '开头'}）。也许该上帝出手了。`);
+      }
+    }
+    /** How long the tank has been quiet, why the clock last reset, and a few things the keeper (or an agent) could try. */
+    stasisReport() {
+      const S = this.stasis, pop = this.creatures.length, nm = id => '「' + ((this.speciesOf(id) || {}).name || '?') + '」';
+      const counts = new Map(); for (const c of this.creatures) counts.set(c.species, (counts.get(c.species) || 0) + 1);
+      let top = null, tn = 0; for (const [id, n] of counts) if (n > tn) { tn = n; top = id; }
+      const sug = [];
+      if (pop < 40) sug.push(['feed', '多打打字、点点鼠标喂它们：族群越大，新变化越多。']);
+      if (top !== null && tn / Math.max(1, pop) > 0.6) sug.push(['barrier', `用「隔离」在${nm(top)}最密的地方中间划一道墙：被隔开的两半各自变异，久了常常分成两支。`]);
+      if (this.map && this.map.zones.some(z => !this.isFound(z.kind, z.index))) sug.push(['bait', '在还没点亮的部件附近「撒饵」，引一支过去开荒。']);
+      if (this.laws.predation === 0) sug.push(['law:predation', '在定律里开启「捕食」：大的会开始吞小的，给它们一点压力。']);
+      if (this.map && this.map.zones.some(z => z.kind === 'gpu' && this.isFound('gpu', z.index)) && this.laws.photonRate > 0) sug.push(['light', '在 GPU 浅滩打一束「光照」，看看有没有一支学会追光。']);
+      sug.push(['current', '用「暖流」把一口营养泉挪到别处，逼它们迁移、适应新的水。']);
+      return { quiet: this.time - S.since, since: S.since, why: S.why, alerts: S.alerts, threshold: STASIS_ALERT, nextAt: S.since + S.next,
+        suggestions: sug.slice(0, 3).map(([key, text]) => ({ key, text })) };
+    }
     _census() {
       const firstRun = this._censusAt < 0;
       this._censusAt = firstRun ? -1 : this.time;
@@ -592,6 +648,7 @@
       once('diet-photon', c => share(c, 'photon') > 0.4, c => `第一个追着光过活的生命：${nm(c)}。`);
       once('diet-dust', c => share(c, 'dust') > 0.3, c => `第一个靠吃光尘过活的生命：${nm(c)}。`);
       once('diet-prey', c => share(c, 'prey') > 0.3, c => `第一个以捕食为生的生命：${nm(c)}。`);
+      this._stasisCheck(bySp);
       if (this.map) {
         once('dead-water', c => this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r), c => `第一次有生命游进了死水：${nm(c)}。`);
         once('hot-spring', c => this.map.springs.some(s => this._load('cores', s.core) > 0.75 && (c.x - s.x) ** 2 + (c.y - s.y) ** 2 < 140 * 140), c => `第一次有生命待在最忙的核心温泉旁：${nm(c)}。`);
@@ -1590,7 +1647,7 @@
 
     serialize() {
       return {
-        version: 10, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
+        version: 11, stasis: this.stasis, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
         totalFed: this.totalFed, deaths: this.deaths, mutations: this.mutations, transfers: this.transfers, nurture: this.nurture,
         vents: this.vents.map(v => ({ ...v })), spawnAcc: this.spawnAcc, photonAcc: this.photonAcc, cooldowns: { ...this.cooldowns },
         laws: { ...this.laws }, lawLog: this.lawLog.map(l => ({ ...l })),
@@ -1617,9 +1674,9 @@
         const err = new Error('这是旧版（v' + s.version + '）的存档，新版的生命从一个字节重新开始。旧存档会被原样保留。');
         err.oldVersion = s.version; throw err;
       }
-      object(s, '根节点', ['version', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
+      object(s, '根节点', ['version', 'stasis', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
         'firstFeed', 'firstGenome', 'longest', 'creatures', 'food', 'effects', 'disturbances', 'events', 'ancestry', 'species']);
-      if (![5, 6, 7, 8, 9, 10].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
+      if (![5, 6, 7, 8, 9, 10, 11].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
       // 0.8 saves (version 5) were all carbon worlds.
       this.universe = s.version === 5 ? 'carbon' : oneOf(s.universe, Object.keys(UNIVERSES), '宇宙类型');
       // 0.11 (version 7) worlds may live on a map of their computer.
@@ -1649,6 +1706,15 @@
       this.seed = number(s.seed, '种子', 1, 0xffffffff, true);
       this._rng = number(s.rng, '随机状态', 1, 0xffffffff, true);
       this.time = number(s.time, '经过时间', 0, 1e10);
+      this.stasis = freshStasis(this.time); // (older worlds: the quiet clock starts when they are opened)
+      if (s.version >= 11) {
+        const t = object(s.stasis, '平静记录', ['since', 'why', 'notable', 'shares', 'longest', 'seen', 'alerts', 'next', 'primed']);
+        this.stasis = { since: number(t.since, '平静记录', 0, this.time + 0.001), why: text(t.why, '平静记录', 200, true),
+          notable: array(t.notable, '平静记录', 0, 400).map(v => number(v, '平静记录', 1, 1e9, true)),
+          shares: array(t.shares, '平静记录', 0, 40).map(x => { const a = array(x, '平静记录', 2, 2); return [number(a[0], '平静记录', 1, 1e9, true), number(a[1], '平静记录', 0, 1)]; }),
+          longest: number(t.longest, '平静记录', 0, 1e6, true), seen: number(t.seen, '平静记录', 0, this.time + 0.001), alerts: number(t.alerts, '平静记录', 0, 1e6, true),
+          next: number(t.next, '平静记录', STASIS_ALERT, STASIS_MAX), primed: bool(t.primed, '平静记录') };
+      }
       this._nextId = number(s.nextId, '编号', 2, 1e12, true);
       this.consumed = number(s.consumed, '进食计数', 0, 1e12, true);
       this.totalFed = number(s.totalFed, '投喂计数', 0, 1e12, true);

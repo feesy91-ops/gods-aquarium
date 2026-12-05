@@ -3,7 +3,7 @@
  * Key listener privacy rule: only a coarse category (letter/digit/space/symbol) ever leaves this file.
  * No key, character or text is stored, logged or sent anywhere. */
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, dialog, shell, nativeImage, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, dialog, shell, nativeImage, powerMonitor, Notification } = require('electron');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
@@ -84,7 +84,7 @@ const SIZES = { small: [260, 170], medium: [340, 220], large: [460, 300] };
 let pet = null, journal = null, tray = null, quitting = false, lastSnapshot = null, petMode = 'porthole', portholeBounds = null;
 let settings = {
   size: 'medium', opacity: 1, clickThrough: false, globalFeed: true, mouseFeed: true, climate: true, hardwareMap: true, speed: 1, baselines: {},
-  autoLaunch: false, x: null, y: null
+  autoLaunch: false, x: null, y: null, stasisNotify: true
 };
 
 /* ---------------- settings & files ---------------- */
@@ -100,7 +100,7 @@ function loadSettings() {
   if (s && typeof s === 'object') {
     if (SIZES[s.size]) settings.size = s.size;
     if (typeof s.opacity === 'number' && s.opacity >= 0.3 && s.opacity <= 1) settings.opacity = s.opacity;
-    for (const k of ['clickThrough', 'globalFeed', 'mouseFeed', 'climate', 'autoLaunch']) if (typeof s[k] === 'boolean') settings[k] = s[k];
+    for (const k of ['clickThrough', 'globalFeed', 'mouseFeed', 'climate', 'autoLaunch', 'stasisNotify']) if (typeof s[k] === 'boolean') settings[k] = s[k];
     if (typeof s.hardwareMap === 'boolean') settings.hardwareMap = s.hardwareMap;
     if (s.baselines && typeof s.baselines === 'object') for (const k of ['cpu', 'mem', 'gpu', 'disk', 'net']) if (Number.isFinite(s.baselines[k])) settings.baselines[k] = Math.max(0, Math.min(1, s.baselines[k]));
     if (s.speed === 1 || s.speed === 4) settings.speed = s.speed;
@@ -209,6 +209,7 @@ function menuTemplate() {
     { label: '打字时掉落食物', type: 'checkbox', checked: settings.globalFeed, enabled: hookReady, click: m => { settings.globalFeed = m.checked; saveSettings(); applyClickThrough(); } },
     { label: '鼠标点击和滚轮也算', type: 'checkbox', checked: settings.mouseFeed, enabled: hookReady, click: m => { settings.mouseFeed = m.checked; saveSettings(); applyClickThrough(); } },
     { label: '电脑状态影响鱼缸气候', type: 'checkbox', checked: settings.climate, click: m => { settings.climate = m.checked; saveSettings(); } },
+    { label: '鱼缸久久没有新变化时通知我', type: 'checkbox', checked: settings.stasisNotify, click: m => { settings.stasisNotify = m.checked; saveSettings(); } },
     { label: '硬件地图', submenu: [
       { label: hw ? hardwareSummary() : '正在读取这台电脑的配置…', enabled: false },
       { label: '按这台电脑的样子生成地形', type: 'checkbox', checked: settings.hardwareMap, click: m => { settings.hardwareMap = m.checked; saveSettings(); sendHardware(); } },
@@ -300,6 +301,18 @@ ipcMain.on('save', (_e, text) => {
 ipcMain.on('flushed', (_e, text) => { if (flushWaiter) flushWaiter(typeof text === 'string' ? text : null); });
 ipcMain.on('snapshot', (_e, snap) => { lastSnapshot = snap; if (journal && !journal.isDestroyed()) journal.webContents.send('snapshot', snap); });
 ipcMain.on('open-journal', openJournal);
+// The tank has been quiet for a long time (the engine decides when, at most every hour and then ever more rarely):
+// tell the keeper outside the corner window too. On Windows a tray balloon (a zip build has no Start-menu shortcut for toasts).
+ipcMain.on('stasis', (_e, text) => {
+  if (typeof text !== 'string' || !settings.stasisNotify) return;
+  const title = '鱼缸平静很久了', body = text.slice(0, 200);
+  log('stasis');
+  try {
+    if (process.platform === 'win32' && tray) tray.displayBalloon({ title, content: body, iconType: 'info', noSound: true, respectQuietTime: true });
+    else if (Notification.isSupported()) { const n = new Notification({ title, body, silent: true }); n.on('click', openObservatory); n.show(); }
+  } catch {}
+});
+function openObservatory() { if (!pet || pet.isDestroyed()) return; pet.show(); pet.webContents.send('mode', 'observatory'); }
 /* The right-click menu. Two Windows details matter here:
  * - the Menu object must stay referenced until it closes, or it can be garbage-collected while open and
  *   then nothing in it responds (0.9.0: "the menu stays and nothing works");
@@ -775,7 +788,7 @@ function startMetrics() {
 }
 
 /* ---------------- lifecycle ---------------- */
-if (process.env.BITLING_E2E) global.__bitling = { createTank, switchTank, tanks: () => tanks, snapshot: () => lastSnapshot, hardware: () => hw, menu: () => menuTemplate() };
+if (process.env.BITLING_E2E) global.__bitling = { createTank, switchTank, tanks: () => tanks, snapshot: () => lastSnapshot, hardware: () => hw, menu: () => menuTemplate(), settings: () => settings };
 app.on('second-instance', () => { if (pet) { pet.showInactive(); rebuildMenu(); } });
 app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('Bitling');
@@ -791,6 +804,7 @@ app.whenReady().then(() => {
   tray = new Tray(trayIcon());
   tray.setToolTip('上帝的鱼缸 · Bitling');
   tray.on('click', () => { pet.isVisible() ? pet.hide() : pet.showInactive(); rebuildMenu(); });
+  tray.on('balloon-click', openObservatory);
   rebuildMenu();
   if (settings.autoLaunch) app.setLoginItemSettings({ openAtLogin: true });
 });
