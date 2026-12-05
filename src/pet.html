@@ -26,14 +26,20 @@
         <button id="fitBtn" class="wide" title="看整个世界">全景</button>
         <button id="obsAtlasBtn" title="进化图册">图册</button>
         <button id="obsJournalBtn" title="饲养手记">记</button>
-        <button id="obsMenuBtn" title="鱼缸、设置与存档">⋯</button>
-        <button id="collapseBtn" class="wide" title="收回角落（Esc）">收起</button>
+        <button id="obsMenuBtn" class="desk-only" title="鱼缸、设置与存档">⋯</button>
+        <button id="collapseBtn" class="wide desk-only" title="收回角落（Esc）">收起</button>
+        <button id="webPanelBtn" class="wide web-only web-narrow" title="物种、定律和神力">面板</button>
+        <button id="webFeedBtn" class="wide web-only" title="投一点食物（在页面上打字、点鼠标也会落下食物）">喂</button>
+        <button id="webSpeedBtn" class="wide web-only" title="时间流速">1×</button>
+        <button id="webRestartBtn" class="wide web-only" title="清空这一缸，重新投下第一个字节">重来</button>
+        <a id="webDownload" class="web-link web-only" href="https://github.com/feesy91-ops/bitling/releases/latest" target="_blank" rel="noopener" title="Windows 桌面版：住在屏幕角落，在任何软件里打字都能喂它们">下载桌面版</a>
       </span>
     </div>
     <div class="meters porthole-only" id="meters"></div>
     <div class="caption porthole-only" id="caption"></div>
     <button class="stasis-badge porthole-only" id="stasisBadge" type="button" title="鱼缸很久没有新变化了，打开观察台看看能做什么" hidden>✦ 等你出手</button>
     <div class="notice" id="notice" role="status" aria-live="polite"></div>
+    <div class="web-hint web-only" id="webHint" hidden>在这个页面上随便打几个字，就是在喂它 ⌨</div>
     <div class="atlas" id="atlas" hidden>
       <div class="atlas-head">
         <div class="atlas-title">进化图册</div>

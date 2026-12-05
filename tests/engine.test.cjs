@@ -558,6 +558,25 @@ if (!QUICK) { // over a long run, a fed tank keeps changing: nudges are rare
   assert.ok(e.stasis.alerts <= 2);
 }
 
+// 20. The first minutes (0.16): before it is a cell, a newborn draws in the food you give it from a few hundred pixels off;
+//     after that, food falls as it always did. Typing a little makes a cell in well under two minutes.
+{
+  const e = new E(null, { founderByte: 0x41, seed: 4 }); const c = e.creatures[0];
+  e.spawnAcc = -1e9; e.food = e.food.filter(f => f.kind !== 'plankton');
+  e.feed(c.x + 300, c.y - 150, 1, 'letter');
+  run(e, 20);
+  assert.ok(e.firstFeed, 'a letter 300 px away reaches the newborn within 20 s');
+  const w = new E(null, { founderByte: 0x41, seed: 4 }); const k = w.creatures[0];
+  for (let i = 0; i < 6; i++) w.nurtureBy(5); assert.ok(w.getStage().index >= 2);
+  w.spawnAcc = -1e9; w.food = [];
+  w.feed(k.x + 300, k.y - 150, 1, 'letter'); const f = w.food[w.food.length - 1], x0 = f.x;
+  run(w, 10); assert.ok(Math.abs(f.x - x0) < 60, 'a grown cell has to find its food');
+  const t = new E(null, { founderByte: 0x41, seed: 5 }); let cellAt = null;
+  for (let i = 0; i < 180 * 20 && cellAt === null; i++) { const a = t.creatures[0]; if (i % 60 === 0) t.feed(a.x + ((i * 37) % 480) - 240, a.y - 150, 1, 'letter'); t.step(0.05); if (t.getStage().index >= 2) cellAt = t.time; }
+  console.log(`first minutes: a letter every 3 s makes a cell after ${cellAt === null ? 'more than 180' : Math.round(cellAt)} s`);
+  assert.ok(cellAt !== null && cellAt < 150);
+}
+
 if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)
   for (const seed of [3, 8]) {
     const e = new E(null, { seed, predation: true, founderByte: 0x41 }); for (let i = 0; i < 6; i++) e.nurtureBy(5);

@@ -6,6 +6,8 @@ canvas#aquarium { position: absolute; inset: 0; width: 100%; height: 100%; displ
 body.observatory canvas#aquarium { cursor: grab; }
 body.observatory canvas#aquarium.dragging { cursor: grabbing; }
 body:not(.observatory) .obs-only { display: none !important; }
+body:not(.web) .web-only { display: none !important; }
+body.web .desk-only { display: none !important; }
 body.observatory .porthole-only { display: none !important; }
 
 .bar { position: absolute; left: 0; right: 0; top: 0; height: 30px; display: flex; align-items: center; justify-content: space-between;
@@ -22,6 +24,28 @@ body.observatory .handle { font-size: 14px; }
 .tools button.wide { padding: 0 10px; height: 26px; }
 .tools button:hover { background: #b2ecdb30; color: #fff; }
 .tools button.on { background: #9fe0c63a; color: #e9fff6; }
+.tools .web-link { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; text-decoration: none;
+  color: #10241f; background: #9fe0c6; }
+.tools .web-link:hover { background: #c3f2df; }
+.web-hint { position: absolute; left: 50%; bottom: 13%; transform: translateX(-50%); z-index: 3; padding: 8px 16px; border-radius: 18px; font-size: 14px;
+  color: #e8f6ef; background: #07181ecc; pointer-events: none; animation: hintFloat 3.2s ease-in-out infinite; }
+.web-hint[hidden] { display: none; }
+body.web .dash-row { display: none; }
+.web-narrow { display: none !important; }
+/* The web trial on a narrow screen (a phone): the panel is a sheet you open; the toolbar keeps to one line. */
+@media (max-width: 760px) {
+  body.web .web-narrow { display: inline-flex !important; align-items: center; }
+  body.web .panel { display: none; }
+  body.web.panel-open .panel { display: block; left: 8px; right: 8px; width: auto; top: 46px; bottom: 90px; }
+  body.web .bar .handle { display: none; }
+  body.web .bar { justify-content: flex-end; padding: 0 6px; }
+  body.web .tools { gap: 3px; }
+  body.web .tools button.wide, body.web .tools .web-link { padding: 0 7px; white-space: nowrap; font-size: 12px; }
+  body.web #fitBtn, body.web #obsAtlasBtn, body.web #followBtn { display: none; }
+  body.web .web-hint { font-size: 12.5px; bottom: 20%; white-space: nowrap; }
+  body.web .hint { display: none; }
+}
+@keyframes hintFloat { 0%, 100% { transform: translate(-50%, 0); } 50% { transform: translate(-50%, -4px); } }
 
 .caption { position: absolute; left: 12px; right: 12px; bottom: 8px; font-size: 11px; color: #9dbbb0; opacity: 0; transition: opacity .25s;
   pointer-events: none; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

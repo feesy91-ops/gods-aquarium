@@ -2,7 +2,9 @@
 
 **A tank of digital life that starts from a single byte and evolves in the corner of your screen.**
 
-[中文](README.md) · [Download](../../releases) · [Contributing](CONTRIBUTING.en.md) · [Design notes (Chinese)](docs/设计记录.md)
+**▶ [Try it in your browser](https://feesy91-ops.github.io/bitling/)**: nothing to download — drop in the first byte right away (the web trial uses a made-up computer as its world; the desktop app lives in the corner of your screen and uses your real hardware).
+
+[中文](README.md) · [Download the desktop app](../../releases) · [Contributing](CONTRIBUTING.en.md) · [Design notes (Chinese)](docs/设计记录.md)
 
 ![The observatory: a world 45 minutes old, swimming over the circuit board of the computer it lives on](docs/images/overview.jpg)
 

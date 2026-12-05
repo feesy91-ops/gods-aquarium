@@ -39,6 +39,7 @@
   // Stasis (0.15): when nothing new has happened for this long (world seconds), the keeper is nudged; then after 2×, 4×… as long.
   // "New" = a first (any record), a branch growing into a real population or a real one dying out, the longest genome
   // growing by a sixth, the mix of branches shifting by a third, or anyone (you or an agent) using a power or changing a law.
+  const EARLY_PULL = 420; // (onboarding: how far a newborn byte reaches for care food)
   const STASIS_ALERT = 3600, STASIS_MAX = 8 * 3600, STASIS_DRIFT = 0.3;
   const freshStasis = t => ({ since: t, why: '', notable: [], shares: [], longest: 0, seen: t, alerts: 0, next: STASIS_ALERT, primed: false });
   const PREY_RATIO = 1.25, PREY_MIN_AGE = 12, PREY_REFUGE = 5, MAX_FOODWEB = 300;
@@ -1392,9 +1393,17 @@
         }
       }
       let expired = false;
+      // Onboarding (0.16): until it is a cell, the newborn draws in what you give it from a little way off,
+      // so the first meals come within seconds of typing instead of waiting for a letter to sink onto it.
+      const early = stageOf(this.nurture).index < 2 && this.creatures.length <= 4;
       for (let i = 0; i < this.food.length; i++) {
         const f = this.food[i];
         f.age += dt;
+        if (early && CARE_KINDS.has(f.kind)) {
+          let best = null, bd = EARLY_PULL;
+          for (const c of this.creatures) { const d = Math.hypot(c.x - f.x, c.y - f.y); if (d < bd) { bd = d; best = c; } }
+          if (best && bd > 1) { const sp = 40 * (1 - 0.5 * bd / EARLY_PULL) * dt; f.x += (best.x - f.x) / bd * sp; f.y += (best.y - f.y) / bd * sp; }
+        }
         if (f.age >= f.life) { f.eaten = true; expired = true; continue; }
         // Letters sink slowly, digits fall fast, spaces float near the top, symbols wander sideways; plankton hovers.
         const terminal = f.kind === 'digit' ? 4 : f.kind === 'bait' ? 2.2 : f.kind === 'space' ? 0.35 : f.kind === 'plankton' ? 0.1 : f.kind === 'photon' ? 0.15 : f.kind === 'dust' ? 0.5 : f.kind === 'light' ? 0.6 : 1.6;

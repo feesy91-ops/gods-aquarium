@@ -4,6 +4,10 @@
   'use strict';
   const E = window.BitlingEngine;
   const host = window.bitlingHost || null; // null when opened in a plain browser for testing
+  // The web trial (index.html built by scripts/build-web.cjs sets BITLING_WEB): no corner window, no global keys,
+  // the world drawn from what the browser reports, everything kept in this browser.
+  const WEB = !host && window.BITLING_WEB === true;
+  if (WEB) document.body.classList.add('web');
   const $ = id => document.getElementById(id);
   const canvas = $('aquarium');
   let ctx = canvas.getContext('2d', { alpha: true }); // (let: portraits in the atlas borrow the drawing code with their own canvas)
@@ -15,7 +19,7 @@
   const PORTHOLE_ZOOM = 0.6;
 
   let engine = null, history = [], popHistory = [], speed = 1, globalFeed = true;
-  let tank = { id: 'preview', name: '预览缸', universe: new URLSearchParams(location.search).get('universe') || 'carbon' };
+  let tank = { id: 'preview', name: WEB ? '我的鱼缸' : '预览缸', universe: new URLSearchParams(location.search).get('universe') || 'carbon' };
   let view = { visible: true, locked: false, away: false, journal: false }, pointerInside = false, interactUntil = 0;
   const isDigital = () => engine && engine.universe === 'digital';
   let mode = 'porthole', followId = null, pickedId = null, freeCam = false;
@@ -90,7 +94,7 @@
     }
     if (!engine) {
       // A new tank: the keeper drops in the first byte (in the browser preview only with ?setup=1).
-      const wantSetup = host || new URLSearchParams(location.search).get('setup') === '1';
+      const wantSetup = host || WEB || new URLSearchParams(location.search).get('setup') === '1';
       if (wantSetup && !introSeen()) await showIntro('开始');
       const first = wantSetup ? await firstByteSetup() : { byte: null, name: '', predation: new URLSearchParams(location.search).get('predation') === '1' };
       engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined, predation: first.predation === true });
@@ -101,11 +105,13 @@
     syncTankUniverse();
     // The map of this computer (or, in the browser preview, a made-up one with ?map=demo).
     if (host && host.getHardware) { try { applyHardware(await host.getHardware()); } catch {} host.onHardware(applyHardware); }
+    else if (WEB) applyHardware(browserHardware());
     else if (new URLSearchParams(location.search).get('map') === 'demo') applyHardware(DEMO_HARDWARE);
     shownStage = engine.getStage().value;
     ensureFollow(true);
     const c0 = engine.creatureById(followId), t0 = directCamera(true) || c0;
     if (t0) { cam.x = t0.x; cam.y = t0.y; }
+    if (WEB) setMode('observatory');
     if (host) host.reportLoad({ failed });
     collectEvents(false);
   }
@@ -191,6 +197,12 @@
     ['这台电脑就是它们的世界', '鱼缸照着你的电脑长出地形：CPU 是温泉，内存是海，显卡是浅滩，硬盘是河，网卡是海峡，电脑忙不忙就是天气。起初只有<em>内存</em>是亮的，它们游到哪里，哪里才亮起来。'],
     ['放心', '它只知道你按的是字母、数字、空格还是符号，<em>不记录内容，也不联网</em>，一切只存在这台电脑上。鼠标移到鱼缸上会出现按钮：「⤢」是观察台，右键是菜单。'],
   ];
+  if (WEB) { // (the same four pages, told for the web trial)
+    INTRO_PAGES[0] = ['这是什么', '一个赛博鱼缸（这里是网页试玩版，桌面版住在屏幕角落）。里面的生命从<em>一个字节</em>（8 个 0 和 1）开始，会吃、会分裂，复制时偶尔出错，于是慢慢进化出各自的样子。'];
+    INTRO_PAGES[1] = ['你怎么养它们', '在这个页面上<em>打字、点鼠标</em>，就会有食物落进水里。怎么进化由它们自己，你只投下第一个字节，偶尔用一点“神力”。<br>桌面版住在屏幕角落，在任何软件里打字都能喂它们。'];
+    INTRO_PAGES[2] = ['电脑就是它们的世界', '鱼缸照着电脑长出地形：CPU 是温泉，内存是海，显卡是浅滩，硬盘是河，网卡是海峡。网页版按你浏览器报告的<em>核心数和内存</em>画一台示意电脑（桌面版用真实配置）。起初只有内存是亮的，它们游到哪里，哪里才亮起来。'];
+    INTRO_PAGES[3] = ['放心', '网页版只在这个浏览器里运行，存档也只存在这里，<em>不上传任何东西</em>。右边是观察台：物种、族群、定律和神力都在那里；上面可以调时间流速。'];
+  }
   const INTRO_KEY = 'bitling.introSeen';
   let introOpen = null;
   function showIntro(last = '知道了') {
@@ -288,8 +300,9 @@
     ctx.restore();
   }
   function syncTankUniverse() { if (engine.universe !== tank.universe) { tank.universe = engine.universe; if (host) host.tankUniverse(engine.universe); } }
+  let saveBlocked = false; // (set while the web trial is being cleared, so the page does not save itself back on the way out)
   function save() {
-    if (!engine) return;
+    if (!engine || saveBlocked) return;
     const text = packSave();
     if (host) host.save(text); else try { localStorage.setItem(LOCAL_KEY, text); } catch {}
   }
@@ -535,9 +548,10 @@
   const centerX = () => mode === 'observatory' ? Math.max(200, (width - 320) / 2) : width / 2;
   const viewW = () => width / cam.z, viewH = () => height / cam.z;
   function dropFromAbove(kind, amount = 1) {
-    // Typed food falls into the water you are looking at.
-    const x = clamp(cam.x + (Math.random() - .5) * viewW() * 0.85, 50, W - 50);
-    const y = clamp(cam.y - viewH() * 0.42, 40, H - 120);
+    // Typed food falls into the water you are looking at; while the first one is still tiny, right next to it.
+    const tiny = engine.getStage().index < 2 && star();
+    const x = clamp(tiny ? tiny.x + (Math.random() - .5) * 300 : cam.x + (Math.random() - .5) * viewW() * 0.85, 50, W - 50);
+    const y = clamp(tiny ? tiny.y - 160 - Math.random() * 80 : cam.y - viewH() * 0.42, 40, H - 120);
     engine.feed(x, y, amount, kind);
   }
   function onKey(kind) {
@@ -638,7 +652,7 @@
     tool = name; toolState = null;
     document.querySelectorAll('#powers button').forEach(b => b.classList.toggle('active', b.dataset.power === tool));
     const h = TOOL_HINT[name];
-    $('hint').textContent = name ? (typeof h === 'function' ? h(false) : h) + ' · Esc 取消' : '拖动平移 · 滚轮缩放 · 点一只看看它 · Esc 收起';
+    $('hint').textContent = name ? (typeof h === 'function' ? h(false) : h) + ' · Esc 取消' : '拖动平移 · 滚轮缩放 · 点一只看看它' + (WEB ? ' · 打字或点水面就是喂食' : ' · Esc 收起');
   }
   function usePower(name, params) {
     const res = engine.godPower(name, params, 'user');
@@ -676,6 +690,31 @@
   const fitZoom = () => Math.min((width - 340) / W, (height - 60) / H) * 0.95;
   $('fitBtn').addEventListener('click', () => { freeCam = true; cam.x = W / 2; cam.y = H / 2; cam.z = fitZoom(); syncButtons(); });
   const openJournal = () => host ? host.openJournal() : window.open('journal.html');
+  if (WEB) {
+    const SPEEDS = [1, 4, 16];
+    $('webFeedBtn').addEventListener('click', () => { if (engine) { manualFeed(); activity = 1; } });
+    $('webSpeedBtn').addEventListener('click', () => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; $('webSpeedBtn').textContent = speed + '×'; $('webSpeedBtn').classList.toggle('on', speed > 1); });
+    let restartArmed = 0; // (a second click within 4 s confirms: some embedded viewers refuse confirm())
+    $('webRestartBtn').addEventListener('click', () => {
+      const btn = $('webRestartBtn');
+      if (Date.now() - restartArmed > 4000) {
+        restartArmed = Date.now(); btn.textContent = '再点一次：清空'; btn.classList.add('on');
+        setTimeout(() => { if (Date.now() - restartArmed >= 4000) { btn.textContent = '重来'; btn.classList.remove('on'); } }, 4100);
+        return;
+      }
+      try { localStorage.removeItem(LOCAL_KEY); } catch {}
+      saveBlocked = true; location.reload();
+    });
+    // Clicking (or tapping) the water drops food too: on a phone that is the only way to feed.
+    canvas.addEventListener('pointerdown', () => { if (!engine) return; const now = performance.now(); if (now - lastDrop < 320) return; lastDrop = now; activity = 1; dropFromAbove('click', 1); });
+    const touch = matchMedia('(pointer: coarse)').matches;
+    $('webHint').textContent = touch ? '点一点水面，就是在喂它' : '在这个页面上随便打几个字，就是在喂它 ⌨';
+    $('hint').textContent = '拖动平移 · 滚轮缩放 · 点一只看看它 · 打字或点水面就是喂食';
+    const dashHead = $('envBox').parentElement.querySelector('h3'), small = document.createElement('small'); small.textContent = '网页版读不到电脑的状态，天气保持平常'; dashHead.replaceChildren('示意电脑 ', small);
+    $('hint').dataset.web = '1';
+    $('webPanelBtn').addEventListener('click', () => document.body.classList.toggle('panel-open')); // (clicking the water is a little food too, as clicks anywhere are on the desktop)
+    setInterval(() => { if (engine) $('webHint').hidden = engine.getStage().index >= 2 || mode !== 'observatory'; }, 1000);
+  }
   $('journalBtn').addEventListener('click', openJournal);
   $('obsJournalBtn').addEventListener('click', openJournal);
   $('menuBtn').addEventListener('click', () => host && host.showMenu());
@@ -695,6 +734,7 @@
   function syncButtons() { $('followBtn').classList.toggle('on', !freeCam); $('autoBtn').classList.toggle('on', !freeCam && focus.mode === 'auto'); }
 
   function setMode(m) {
+    if (WEB && m === 'porthole') m = 'observatory'; // (no corner window on the web)
     if (m === mode) return;
     mode = m;
     if (m !== 'observatory') $('atlas').hidden = true;
@@ -709,6 +749,7 @@
     // Browser preview: typing anywhere on the page stands in for the global key listener.
     document.addEventListener('keydown', e => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      const t = e.target; if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return; // (typing a law value or a name is not feeding)
       onKey(/[a-z]/i.test(e.key) ? 'letter' : /\d/.test(e.key) ? 'digit' : e.key === ' ' ? 'space' : 'symbol');
     });
     window.bitlingDebug = { setClimate: receiveClimate, key: onKey, mouse: onMouse, wheel: onWheel, selectTool, aimTool, usePower, setMode, get engine() { return engine; }, set speed(v) { speed = v; }, cam,
@@ -839,6 +880,16 @@
   const DEMO_HARDWARE = { profile: { cpu: { cores: Array.from({ length: 12 }, (_, i) => ({ eff: i < 8 ? 1 : 0 })) }, mem: { dimms: [16, 16] }, gpus: [{ vramGB: 8, integrated: false }],
     disks: [{ id: 0, media: 'nvme', sizeGB: 1000, health: 'healthy' }, { id: 1, media: 'hdd', sizeGB: 2000, health: 'warning', bad: { reallocated: 24, pending: 2, uncorrectable: 0 } }], nets: [{ wifi: true, up: true }, { wifi: false, up: false }] },
     names: { cpu: '示意 CPU', gpus: ['示意显卡'], disks: ['示意固态盘', '示意机械盘'], nets: ['Wi-Fi', '以太网'] } };
+  /** The web trial's machine: the core count and memory the browser reports (Chrome rounds memory and caps it at 8 GB;
+   *  others say nothing, then 16 GB), the rest from the made-up machine. Nothing here leaves the page. */
+  function browserHardware() {
+    const n = clamp(Math.round(navigator.hardwareConcurrency || 8), 2, 32), mem = navigator.deviceMemory ? Math.max(4, navigator.deviceMemory) : 16;
+    const p = JSON.parse(JSON.stringify(DEMO_HARDWARE));
+    p.profile.cpu.cores = Array.from({ length: n }, (_, i) => ({ eff: i < Math.ceil(n * 2 / 3) ? 1 : 0 }));
+    p.profile.mem.dimms = [mem / 2, mem / 2];
+    p.names.cpu = `你的 CPU（${n} 个逻辑核心）`;
+    return p;
+  }
   let hwNames = null, lastHardware;
   function applyHardware(h) {
     lastHardware = h;
@@ -1861,6 +1912,7 @@
         g.strokeStyle = stressColor(p); g.lineWidth = 2; g.stroke();
       }
     }
+    if (WEB) { box.querySelector('.dash-present').textContent = '陪伴：页面开着时，每两分钟落下一点陪伴之光（还没长成细胞时更勤）'; return; }
     box.querySelector('.dash-present').textContent = climate.present ? '陪伴：你在电脑前 · 每两分钟落下一点陪伴之光' : '陪伴：你不在 · 它们安静地过自己的日子';
   }
   /** Each part of the map with its own reading (0.35 is this machine's normal; brighter = busier). */
@@ -1926,12 +1978,17 @@
     activity = Math.max(0, activity - elapsed * .5);
     const d = new Date(), hour = d.getHours() + d.getMinutes() / 60;
     let left = elapsed * speed;
-    while (left > 1e-6) { const dt = Math.min(.05, left); engine.step(dt, { activity, hour, ...envForEngine() }); left -= dt; }
+    const t0 = performance.now(), env = { activity, hour, ...envForEngine() };
+    while (left > 1e-6) { // (a frame spends at most ~14 ms simulating: at high speed on a slow machine time just runs a little slower)
+      const dt = Math.min(.05, left); engine.step(dt, env); left -= dt;
+      if (performance.now() - t0 > 14) break;
+    }
     renderTime += elapsed;
     // Companionship: while the computer is awake and unlocked — even if you are only watching a video — a little light drifts down.
-    if (climate.present) {
+    if (climate.present || (WEB && document.visibilityState === 'visible')) {
       companionAcc += elapsed;
-      if (companionAcc >= 120) { companionAcc = 0; const s0 = star() || director.target; if (s0) engine.feed(s0.x + (Math.random() - .5) * 120, s0.y - 110, 1, 'light'); }
+      // Before it is a cell, the light comes every 20 s (so even a tank no one types into becomes a cell in about ten minutes); then every 2 min.
+      if (companionAcc >= (engine.getStage().index < 2 ? 20 : 120)) { companionAcc = 0; const s0 = star() || director.target; if (s0) engine.feed(s0.x + (Math.random() - .5) * 120, s0.y - 110, 1, 'light'); }
     }
     ensureFollow(false);
     // Camera: onto whatever the focus is (see the director), smoothly, unless the user is exploring freely.
@@ -1963,7 +2020,7 @@
       text = sp ? `${focus.mode === 'auto' ? '导播 · ' : ''}「${sp.name}」一支 ${row ? row.count : 0} 位${at} ｜ ${world}` : world;
     }
     $('caption').textContent = text;
-    if (document.activeElement !== $('title')) $('title').textContent = (mode === 'observatory' ? '观察台 · ' + tank.name : tank.name) + (speed === 4 ? ' · 4×' : '');
+    if (document.activeElement !== $('title')) $('title').textContent = (mode === 'observatory' ? '观察台 · ' + tank.name : tank.name) + (speed > 1 ? ' · ' + speed + '×' : '');
     $('meters').replaceChildren(...METERS.filter(m => climate.available[m.k]).map(m => {
       const sp = el('span', '', m.name + ' ' + fmtRaw(m.k, climate.raw[m.k])); sp.style.color = climate.enabled ? stressColor(climate.stress[m.k]) : '#9dbbb0'; return sp;
     }));
@@ -2014,7 +2071,7 @@
       if (host.onView) host.onView(v => { view = v; });
       window.addEventListener('error', e => host.diag && host.diag('error', String(e.message).slice(0, 300) + ' @' + (e.lineno || '?')));
     }
-    cam.z = portholeZoom;
+    cam.z = WEB ? (engine.getStage().index < 2 ? 1.3 : 0.5) : portholeZoom; // (the web trial opens close on a newborn)
     resize(); new ResizeObserver(resize).observe(canvas);
     refreshAmbient(); setInterval(refreshAmbient, 3000);
     setInterval(simulate, 50);
