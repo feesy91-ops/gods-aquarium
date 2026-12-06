@@ -58,6 +58,17 @@ body.observatory .notice { left: calc(50% - 160px); bottom: 40px; font-size: 13p
 .stasis-badge { position: absolute; left: 10px; top: 34px; z-index: 4; border: 1px solid #f3d99a55; border-radius: 10px; padding: 2px 9px; font: inherit; font-size: 11px;
   color: #f6e6bd; background: #2a241466; cursor: pointer; animation: stasisGlow 2.6s ease-in-out infinite; }
 .stasis-badge[hidden] { display: none; }
+.runaway-badge { position: absolute; left: 10px; top: 34px; z-index: 5; border: 1px solid #f0a07a77; border-radius: 10px; padding: 2px 9px; font: inherit; font-size: 11px;
+  color: #ffe1d2; background: #3a1d1488; cursor: pointer; animation: runawayGlow 1.8s ease-in-out infinite; }
+.runaway-badge[hidden] { display: none; }
+.runaway-badge:not([hidden]) + .stasis-badge { top: 58px; }
+@keyframes runawayGlow { 0%, 100% { box-shadow: 0 0 0 0 #f0a07a00; } 50% { box-shadow: 0 0 10px 1px #f0a07a66; } }
+.card.runaway-card { border-color: #f0a07a55; background: #2a171266; }
+.card.runaway-card h3 { color: #ffd9c6; }
+.card.runaway-card .kind { margin-top: 10px; }
+.card.runaway-card .kind:first-of-type { margin-top: 4px; }
+.card.runaway-card .kind b { color: #ffcfb8; font-weight: 600; }
+.card .let { margin-top: 6px; background: transparent; border: 1px solid #9dcfc033; color: #b8d1c5; }
 @keyframes stasisGlow { 0%, 100% { box-shadow: 0 0 0 0 #f3d99a00; } 50% { box-shadow: 0 0 10px 1px #f3d99a55; } }
 .card .stasis-bar { height: 4px; border-radius: 2px; background: #9dcfc014; margin: 6px 0 4px; position: relative; overflow: hidden; }
 .card .stasis-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: #8fd8c0; }

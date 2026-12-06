@@ -23,6 +23,16 @@
   // who died out after a long run, who came back from the brink, who started living on whom, how long a line has lasted.
   const PLACE_NAMES = { cpu: '核心温泉', gpu: 'GPU 浅滩', disk: '硬盘水道', net: '网络海峡', mem: '内存之海', dead: '死水' };
   const LINE_AGES = [3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600, 48 * 3600];
+  // Runaway (0.19): signs the tank is tipping — one branch taking everything, the population falling apart, a feeding
+  // frenzy, a giant still growing. Watched once a minute; the keeper is told once per episode and chooses: act, or let it be.
+  const RUNAWAY = {
+    monopoly: { name: '一家独大' },
+    collapse: { name: '濒临全灭' },
+    devour: { name: '吃光' },
+    giant: { name: '巨物失控' }
+  };
+  const RUNAWAY_LET = 3 * 3600; // ("let it be": that kind is not raised again for three hours)
+  const freshRunaway = () => ({ samples: [], held: {}, active: [], muted: {}, info: {}, diverse: false }); // (diverse: has the biggest branch ever been at most half? Before that a young tank is all one line, which is no news)
   const freshStory = () => ({ leader: null, since: 0, low: [], went: [], aged: 0, lastAt: -1e9, primed: false });
   const span = sec => { sec = Math.round(sec); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? (m ? `${h} 小时 ${m} 分钟` : `${h} 小时`) : `${Math.max(1, m)} 分钟`; };
   const FOG = 150, FOG_COLS = Math.ceil(7200 / FOG), FOG_ROWS = Math.ceil(4500 / FOG); // the explored-water grid (one cell = 150 px)
@@ -92,10 +102,12 @@
     bait: { name: '撒饵', cooldown: 60 },      // { x, y }: the god's hand scatters a handful of bait into a patch of water
     current: { name: '暖流', cooldown: 120 },  // { vent, x, y }: slowly move one nutrient vent
     light: { name: '光照', cooldown: 180 },    // { x, y }: a sunlit patch full of photons, for 10 minutes
-    barrier: { name: '隔离', cooldown: 300 }   // { x1, y1, x2, y2 }: a temporary wall for 30 minutes
+    barrier: { name: '隔离', cooldown: 300 },  // { x1, y1, x2, y2 }: a temporary wall for 30 minutes
+    favor: { name: '眷顾', cooldown: 300 }     // { x, y }: the branch of the creature nearest that point is favoured for 10 minutes (0.19)
   };
+  const FAVOR_TIME = 600, FAVOR_GAIN = 1.3;
   const SOURCE_RE = /^(user|agent:[A-Za-z0-9_.\-]{1,40})$/;
-  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation', 'stasis', 'story'];
+  const EVENT_TYPES = ['law', 'power', 'stage', 'birth', 'first-feed', 'split', 'mutation', 'transfer', 'species', 'elder', 'death', 'spore', 'longer', 'terrain', 'milestone', 'predation', 'stasis', 'story', 'runaway'];
 
   /* ---------- the genetic code ----------
    * The first two bases of a codon pick one of 16 families; in most families the third base is silent
@@ -139,7 +151,9 @@
   };
   /** Everything that depends on the alphabet, built once per universe. */
   function makeCode(key) {
-    const U = UNIVERSES[key], S = U.symbols, bits = U.bits, codonLen = 6 / bits, perByte = Math.ceil(8 / bits), maxLen = Math.floor(1200 / bits);
+    // maxLen is a safety net for the computer (deciding species compares genomes in time ∝ length²), far above where
+    // keeping a long genome stops paying; a genome that reaches it is written into the atlas.
+    const U = UNIVERSES[key], S = U.symbols, bits = U.bits, codonLen = 6 / bits, perByte = Math.ceil(8 / bits), maxLen = Math.floor(4000 / bits);
     const val = ch => Math.max(0, S.indexOf(ch));
     const toBits = str => { let v = 0; for (let i = 0; i < str.length; i++) v = (v << bits) | val(str[i]); return v; };
     /** A run of symbols as one byte (missing symbols count as the first letter). */
@@ -162,14 +176,14 @@
      *  One byte has almost no silent sites, so the first ancestor is nearly round; shape needs a longer genome. */
     function shapeOf(genome) {
       const sum = [0, 0, 0, 0], organs = [];
-      let bulk = 0;
+      let bulk = 0, life = 0;
       let k = 0, coding = true, idx = 0;
       for (let i = 0; i + codonLen <= genome.length; i += codonLen, idx++) {
         const v = toBits(genome.slice(i, i + codonLen)), op = OP_TABLE[v];
         if (coding && op === 'STOP') { coding = false; continue; }
         if (coding && (op === 'FIN' || op === 'SENSE')) organs.push({ op, at: idx });
         if (coding && op === 'BREAK') { i += perByte; continue; } // the template byte belongs to the enzyme
-        if (!coding || SILENT[v]) { sum[k & 3] += ((v & 3) - 1.5) / 1.5; bulk += (((v >> 2) & 3) - 1.5) / 1.5; k++; }
+        if (!coding || SILENT[v]) { sum[k & 3] += ((v & 3) - 1.5) / 1.5; bulk += (((v >> 2) & 3) - 1.5) / 1.5; life += (((v >> 4) & 3) - 1.5) / 1.5; k++; }
       }
       const t = sum.map(x => Math.tanh(x / 2));
       const n = Math.max(1, idx);
@@ -178,7 +192,10 @@
         frill: Math.max(0, t[1]),                       // 0 smooth … 1 deeply ruffled
         lobes: 3 + Math.min(5, Math.floor((t[2] + 1) * 3)),
         taper: t[3],                                    // -1 blunt front … 1 pointed front
-        bulk: Math.tanh(bulk / 3),                      // -1 slight … 1 heavy-built (see bodyOf)
+        // Build and life are proportions — how many of its silent codons say "heavy" or "long-lived" — shrunk toward 0
+        // when there are only a few (one codon is not a constitution). A proportion is bounded by nature, not by a cap.
+        bulk: bulk / (k + 4),                           // -1 slight … 1 heavy-built (see bodyOf)
+        life: life / (k + 4),                           // -1 short-lived … 1 long-lived (0.19, see bodyOf)
         sites: k,
         // Where each organ sits follows where its gene sits: earlier genes nearer the front.
         organs: organs.map(o => ({ op: o.op, pos: o.at / n }))
@@ -190,17 +207,23 @@
       for (const op of program) if (count[op] !== undefined) count[op]++;
       const structural = count.SENSE + count.FIN, len = genome.length * bits; // costs follow information (bits), not letters
       const shape = shapeOf(genome);
-      // Build (0.17): a heritable scale, ×0.78 … ×1.28. Bigger reaches and holds more and can swallow smaller neighbours
-      // (when predation is on), but costs more to keep (∝ size^1.5), swims slower and takes more to copy. Size is a trade, not a score.
-      const size = Math.exp(0.25 * shape.bulk);
+      // Build (0.17, wider in 0.19): a heritable scale, ×0.55 (all slight) … ×1.82 (all heavy). Bigger reaches and holds
+      // more, stores more and can swallow smaller neighbours (when predation is on), but costs more to keep (∝ size^1.5),
+      // swims slower and takes more to copy. Size is a trade, not a score.
+      // Life (0.19): heritable too, ×0.5 … ×2 — and a long-lived line matures later (it divides only after 60 s × life).
+      // Growth itself has no ceiling since 0.19: the body keeps growing with the genome (√length), only paid for.
+      const size = Math.exp(0.6 * shape.bulk), life = Math.exp(0.7 * shape.life);
+      const radius = (11 + Math.sqrt(len / 2) * 1.1 + structural * 0.4) * size;
       return {
-        program, code, count, shape, size,
-        sense: 55 + 70 * Math.sqrt(Math.min(count.SENSE, 9)),
-        maxSpeed: (14 + 13 * Math.sqrt(Math.min(count.FIN, 9))) / Math.sqrt(size),
+        program, code, count, shape, size, life,
+        // Organs: each more helps less (√), and each costs the same: an optimum, not a cap.
+        sense: Math.min(1200, 55 + 70 * Math.sqrt(count.SENSE)),
+        maxSpeed: Math.min(220, (14 + 13 * Math.sqrt(count.FIN)) / Math.sqrt(size)),
         // Keeping DNA and organs costs energy: length only stays if it pays for itself.
         upkeep: (0.035 + len * 0.0006 + structural * 0.012) * Math.pow(size, 1.5),
         replicationCost: (4 + len * 0.03) * size,
-        radius: (11 + Math.min(10, Math.sqrt(len / 2) * 1.1 + structural * 0.4)) * size
+        radius,
+        store: 150 * Math.max(1, (radius / 16) ** 2) // how much energy the body can hold: a big body is a bigger larder
       };
     }
     /** The first eight bits. The first ancestor is exactly this byte. */
@@ -475,13 +498,13 @@
     constructor(savedState = null, options = {}) {
       this.creatures = []; this.food = []; this.effects = []; this.ancestry = []; this.species = [];
       this.atlas = []; this.records = []; this._censusAt = 0;
-      this.chronicle = []; this.story = freshStory(); this._lastDeath = new Map();
+      this.chronicle = []; this.story = freshStory(); this._lastDeath = new Map(); this.runaway = freshRunaway();
       this._events = []; this._disturbances = []; this._bodies = new Map(); this.vents = []; this.spawnAcc = 0;
       this.map = null; this.netAcc = 0; this.loads = { cores: [], gpus: [], disks: [], nets: [] }; this._heat = null; this._heatAt = -1e9;
       this.explored = new Uint8Array(FOG_COLS * FOG_ROWS); this.discovered = []; this._exploreAt = 0;
       this._cGrid = new Map(); this._fGrid = new Map(); this._reserved = 0;
       this.climate = { temp: 0.3, murk: 0.3, glare: 0.3, turb: 0, flux: 0.2 }; this._climateDerive();
-      this.cooldowns = { bait: 0, current: 0, light: 0, barrier: 0 }; this.baits = []; this.lights = []; this.barriers = []; this.godLog = [];
+      this.cooldowns = { bait: 0, current: 0, light: 0, barrier: 0, favor: 0 }; this.baits = []; this.lights = []; this.barriers = []; this.godLog = []; this.favors = [];
       this.laws = lawDefaults(); this.photonAcc = 0; this.lawLog = [];
       this.predations = 0; this.foodWeb = []; this._spN = new Map(); // foodWeb: [predator species, prey species, times, first, last]
       this.stasis = freshStasis(0);
@@ -616,11 +639,96 @@
       if (pop < 40) sug.push(['feed', '多打打字、点点鼠标喂它们：族群越大，新变化越多。']);
       if (top !== null && tn / Math.max(1, pop) > 0.6) sug.push(['barrier', `用「隔离」在${nm(top)}最密的地方中间划一道墙：被隔开的两半各自变异，久了常常分成两支。`]);
       if (this.map && this.map.zones.some(z => !this.isFound(z.kind, z.index))) sug.push(['bait', '在还没点亮的部件附近「撒饵」，引一支过去开荒。']);
-      if (this.laws.predation === 0) sug.push(['law:predation', '在定律里开启「捕食」：大的会开始吞小的，给它们一点压力。']);
+      { const small = [...counts].sort((a, b) => a[1] - b[1]).find(([, n]) => n >= 3);
+        if (small && counts.size > 1) sug.push(['favor', `「眷顾」一支小的（比如「${(this.speciesOf(small[0]) || {}).name || '?'}」，${small[1]} 位）：十分钟里吃得更饱、不会被吃，让它有机会长起来。`, small[0]]); }
       if (this.map && this.map.zones.some(z => z.kind === 'gpu' && this.isFound('gpu', z.index)) && this.laws.photonRate > 0) sug.push(['light', '在 GPU 浅滩打一束「光照」，看看有没有一支学会追光。']);
       sug.push(['current', '用「暖流」把一口营养泉挪到别处，逼它们迁移、适应新的水。']);
       return { quiet: this.time - S.since, since: S.since, why: S.why, alerts: S.alerts, threshold: STASIS_ALERT, nextAt: S.since + S.next,
-        suggestions: sug.slice(0, 3).map(([key, text]) => ({ key, text })) };
+        suggestions: sug.slice(0, 3).map(([key, text, species]) => ({ key, text, species: species === undefined ? null : species })) };
+    }
+    /* ---------- runaway ---------- */
+    _runawayCheck(bySp) {
+      const R_ = this.runaway, pop = this.creatures.length, now = this.time, nm = id => '「' + ((this.speciesOf(id) || {}).name || '?') + '」';
+      const radii = this.creatures.map(c => this.body(c).radius).sort((a, b) => a - b), median = radii.length ? radii[radii.length >> 1] : 0;
+      let big = null; for (const c of this.creatures) if (!big || this.body(c).radius > this.body(big).radius) big = c;
+      const maxR = big ? this.body(big).radius : 0;
+      R_.samples.push([now, pop, bySp.size, this.predations, Math.round(maxR * 10) / 10]);
+      if (R_.samples.length > 61) R_.samples.shift();
+      const ago = min => { let best = null; for (const s of R_.samples) if (now - s[0] >= min * 60 - 1) best = s; return best; };
+      let top = null, tn = 0, second = 0;
+      for (const [id, e] of bySp) { if (e.n > tn) { second = tn; tn = e.n; top = id; } else if (e.n > second) second = e.n; }
+      const seen = {}; // kind → [text, species, creature]
+      if (pop >= 30 && tn / pop <= 0.5) R_.diverse = true;
+      // One branch has (nearly) everything — after the tank has once been mixed (a young tank is all the founder's line)
+      if (R_.diverse && pop >= 60 && tn / pop >= 0.7 && second / pop < 0.1) seen.monopoly = [`${nm(top)}已经占了 ${Math.round(tn / pop * 100)}%，其他支都很小`, top, bySp.get(top).any];
+      // Falling apart
+      const recent = R_.samples.slice(-31), peak = Math.max(...recent.map(s => s[1])), spPeak = Math.max(...R_.samples.map(s => s[2]));
+      if (peak >= 60 && pop <= peak * 0.4) seen.collapse = [`半小时里种群从 ${peak} 掉到了 ${pop}`, top, top !== null ? bySp.get(top).any : null];
+      else if (spPeak >= 8 && bySp.size <= 2 && pop > 0) seen.collapse = [`物种只剩 ${bySp.size} 个了（一小时里最多时有 ${spPeak} 个）`, top, bySp.get(top).any];
+      // A feeding frenzy
+      const t10 = ago(10);
+      if (t10 && this.predations - t10[3] >= 40 && pop < t10[1] * 0.85) {
+        const hunters = new Map(); for (const w of this.foodWeb) if (w[4] >= now - 600) hunters.set(w[0], (hunters.get(w[0]) || 0) + w[2]);
+        let h = null, hn = 0; for (const [id, n] of hunters) if (n > hn && bySp.has(id)) { hn = n; h = id; }
+        seen.devour = [`十分钟里有 ${this.predations - t10[3]} 只被吞掉，种群从 ${t10[1]} 掉到了 ${pop}${h !== null ? '，吞得最多的是' + nm(h) : ''}`, h, h !== null ? bySp.get(h).any : null];
+      }
+      // A giant that keeps growing
+      if (big && maxR >= 45 && maxR >= median * 3 && t10 && maxR > t10[4] + 0.5) seen.giant = [`${nm(big.species)}里长出了一只巨物：半径 ${Math.round(maxR)}，是普通个体的 ${(maxR / median).toFixed(1)} 倍，还在长`, big.species, big];
+      const NEED = { monopoly: 10, collapse: 1, devour: 1, giant: 5 }; // (minutes it must hold before it counts)
+      for (const k of Object.keys(RUNAWAY)) {
+        if (!seen[k]) { // over: after five quiet minutes the episode ends (and the next one can be raised again)
+          if (R_.held[k] !== undefined && now - (R_.info[k] ? R_.info[k].last : 0) >= 300) { delete R_.held[k]; delete R_.info[k]; R_.active = R_.active.filter(x => x !== k); }
+          continue;
+        }
+        if (R_.held[k] === undefined) R_.held[k] = now;
+        const [text, species, who] = seen[k];
+        R_.info[k] = { text, species: species === null || species === undefined ? null : species, last: now };
+        if (R_.active.includes(k) || now - R_.held[k] < NEED[k] * 60 - 1 || (R_.muted[k] || 0) > now) continue;
+        R_.active.push(k);
+        const msg = `鱼缸开始失衡（${RUNAWAY[k].name}）：${text}。要不要出手，由你决定。`;
+        this._emit('runaway', msg, who ? who.id : null, null, species ? [species, species] : null);
+        this._tell('runaway', `鱼缸开始失衡（${RUNAWAY[k].name}）：${text}。`, species || null, null, true);
+      }
+    }
+    /** The keeper's answer to a runaway: "let" = let it be (not raised again for three hours). Acting is just using a power. */
+    respondRunaway(kind, choice, source = 'user') {
+      if (typeof source !== 'string' || !SOURCE_RE.test(source)) return { ok: false, reason: '来源无效' };
+      if (!RUNAWAY[kind] || choice !== 'let') return { ok: false, reason: '无效的选择' };
+      const R_ = this.runaway;
+      if (!R_.active.includes(kind)) return { ok: false, reason: '现在没有这种失衡' };
+      R_.muted[kind] = this.time + RUNAWAY_LET; R_.active = R_.active.filter(x => x !== kind);
+      this._tell('god', `面对「${RUNAWAY[kind].name}」，${source === 'user' ? '你' : source.slice(6)}选择了随它去。`, R_.info[kind] ? R_.info[kind].species : null, null, true);
+      return { ok: true };
+    }
+    /** What is tipping now, and what could be done about it (with powers only: no law is suggested). */
+    runawayReport() {
+      const R_ = this.runaway, nm = id => '「' + ((this.speciesOf(id) || {}).name || '?') + '」', out = [];
+      const counts = new Map(); for (const c of this.creatures) counts.set(c.species, (counts.get(c.species) || 0) + 1);
+      const small = [...counts].filter(([id]) => true).sort((a, b) => a[1] - b[1]).find(([, n]) => n >= 3);
+      for (const k of R_.active) {
+        const info = R_.info[k] || {}, sp = info.species, ideas = [];
+        if (k === 'monopoly') {
+          ideas.push(['barrier', `用「隔离」在${nm(sp)}最密的地方划一道墙，把它一分为二：两半各自变异，久了常常分成两支。`, sp]);
+          if (small) ideas.push(['favor', `「眷顾」一支小的（比如${nm(small[0])}，${small[1]} 位），给它十分钟喘口气。`, small[0]]);
+          ideas.push(['bait', `在远处「撒饵」，引走一群${nm(sp)}，让别的支有地方长。`, sp]);
+        } else if (k === 'collapse') {
+          if (sp) ideas.push(['favor', `「眷顾」剩下最多的${nm(sp)}：十分钟里不会被吃，吃得更饱。`, sp]);
+          ideas.push(['bait', '在它们身边「撒饵」。', sp]);
+          ideas.push(['feed', '多打打字、点点鼠标喂它们。']);
+        } else if (k === 'devour') {
+          const prey = new Map(); for (const w of this.foodWeb) if (w[4] >= this.time - 600) prey.set(w[1], (prey.get(w[1]) || 0) + w[2]);
+          let pz = null, pn = 0; for (const [id, n] of prey) if (n > pn && counts.has(id)) { pn = n; pz = id; }
+          if (pz !== null) ideas.push(['favor', `「眷顾」被吃得最多的${nm(pz)}：十分钟里它们不会被吞。`, pz]);
+          if (sp) ideas.push(['barrier', `用「隔离」把猎手${nm(sp)}隔开。`, sp]);
+          ideas.push(['current', '用「暖流」把营养泉挪走，让它们散开。']);
+        } else if (k === 'giant') {
+          ideas.push(['barrier', `用「隔离」把那只巨物圈在一边。`, sp]);
+          if (small) ideas.push(['favor', `「眷顾」一支小的（比如${nm(small[0])}）。`, small[0]]);
+          ideas.push(['bait', '在别处「撒饵」，把小个子们引开。']);
+        }
+        out.push({ kind: k, name: RUNAWAY[k].name, text: info.text || '', species: sp === undefined ? null : sp, since: R_.held[k], suggestions: ideas.slice(0, 3).map(([key, text, species]) => ({ key, text, species: species === undefined ? null : species })) });
+      }
+      return { active: out };
     }
     /* ---------- the chronicle ---------- */
     /** Write a turn of the story. Urgent ones (a takeover, a death, a comeback, a hunt) always; slower news at most once a minute. */
@@ -749,7 +857,9 @@
       once('diet-photon', c => share(c, 'photon') > 0.4, c => `第一个追着光过活的生命：${nm(c)}。`);
       once('diet-dust', c => share(c, 'dust') > 0.3, c => `第一个靠吃光尘过活的生命：${nm(c)}。`);
       once('diet-prey', c => share(c, 'prey') > 0.3, c => `第一个以捕食为生的生命：${nm(c)}。`);
+      once('ceiling', c => c.genome.length >= this.code.maxLen, c => `第一次有基因组长到了 ${this.code.maxLen} 个${this.code.unit}：这是为了让电脑算得动才设的一道安全网，${nm(c)}顶到了它。`);
       if (!firstRun) this._storyCensus(bySp);
+      if (!firstRun && this.time - (this.runaway.samples.length ? this.runaway.samples[this.runaway.samples.length - 1][0] : -1e9) >= 60) this._runawayCheck(bySp);
       this._stasisCheck(bySp);
       if (this.map) {
         once('dead-water', c => this.map.dead.some(d => (c.x - d.x) ** 2 + (c.y - d.y) ** 2 < d.r * d.r), c => `第一次有生命游进了死水：${nm(c)}。`);
@@ -777,7 +887,7 @@
       return {
         id: this._nextId++, parentId, species, genome, born: this.time, x, y, vx: 0, vy: 0,
         heading: this._range(0, TAU), thrust: 0, radius: this.code.bodyOf(genome).radius, energy: 40, age: 0,
-        lifespan: 3600 * this._range(0.8, 1.2), phase: this._range(0, TAU), state: 'drift', generation,
+        lifespan: 3600 * this.code.bodyOf(genome).life * this._range(0.8, 1.2), phase: this._range(0, TAU), state: 'drift', generation,
         splitProgress: 0, eaten: 0, children: 0, pc: 0, tickTimer: this._range(0, TICK), transferCooldown: 120,
         fade: 0, elder: false, mutations, reach: 0, held: [], flash: 0,
         income: { plankton: 0, photon: 0, dust: 0, flesh: 0, prey: 0, care: 0, active: 0, passive: 0 }
@@ -942,13 +1052,28 @@
         this.barriers.push({ x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, left: 1800 }); if (this.barriers.length > 3) this.barriers.shift();
         this._effect('power', (p.x1 + p.x2) / 2, (p.y1 + p.y2) / 2, 180, 4); text = '水里立起了一道光墙，把两边暂时隔开了。';
         logged = { x1: Math.round(p.x1), y1: Math.round(p.y1), x2: Math.round(p.x2), y2: Math.round(p.y2) };
+      } else if (name === 'favor') {
+        if (!num(p.x, 0, W) || !num(p.y, 0, H)) return { ok: false, reason: '位置无效' };
+        let who = null, bd = 140;
+        for (const c of this.creatures) { const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; who = c; } }
+        if (!who) return { ok: false, reason: '那里没有生命' };
+        const sp = who.species, nm = (this.speciesOf(sp) || {}).name || '?';
+        this.favors = this.favors.filter(f => f.species !== sp && f.until > this.time);
+        this.favors.push({ species: sp, until: this.time + FAVOR_TIME }); if (this.favors.length > 3) this.favors.shift();
+        this._effect('power', who.x, who.y, 48, 4);
+        text = `「${nm}」受到了眷顾：接下来十分钟，它们不会被吞、不会被吸，吃下去的也更顶饱。`; logged = { x: Math.round(p.x), y: Math.round(p.y), species: sp };
       }
       this.cooldowns[name] = def.cooldown;
       this.godLog.push({ time: this.time, source, power: name, params: logged });
       if (this.godLog.length > 300) this.godLog.shift();
-      this._emit('power', (source === 'user' ? '你' : source.slice(6)) + '使用了「' + def.name + '」：' + text);
+      const who = source === 'user' ? '你' : source.slice(6);
+      this._emit('power', who + '使用了「' + def.name + '」：' + text);
+      // Facing a runaway, the god's hand is part of the story.
+      const facing = this.runaway.active.map(k => RUNAWAY[k].name);
+      if (facing.length) this._tell('god', `面对「${facing.join('」「')}」，${who}用了「${def.name}」。`, logged.species || null, null, true);
       return { ok: true };
     }
+    isFavored(species) { return this.favors.length > 0 && this.favors.some(f => f.species === species && f.until > this.time); }
 
     _nearestFood(c, range) {
       let best = null, bd = range;
@@ -1321,7 +1446,7 @@
       if (!o || Math.hypot(o.x - c.x, o.y - c.y) > c.radius + c.reach + o.radius + 2) return;
       if (o.devoured || o.fade > 0 || o.splitProgress > 0) return;
       if (L.predation > 0 && this._canSwallow(c, o) && this._random() < this._catchChance(c, o)) { this._swallow(c, o); return; }
-      if (o.energy <= L.biteFloor) return;
+      if (o.energy <= L.biteFloor || this.isFavored(o.species)) return;
       const bite = Math.min(L.biteSize, o.energy - L.biteFloor);
       o.energy -= bite;
       const pos = this._int(Math.max(1, o.genome.length - this.code.perByte + 1));
@@ -1330,7 +1455,7 @@
     }
     /* ---------- predation (a law, off unless the world allows it) ---------- */
     _canSwallow(c, o) {
-      return this.body(c).radius >= this.body(o).radius * PREY_RATIO && o.age >= PREY_MIN_AGE && (this._spN.get(o.species) || 0) > PREY_REFUGE;
+      return this.body(c).radius >= this.body(o).radius * PREY_RATIO && o.age >= PREY_MIN_AGE && (this._spN.get(o.species) || 0) > PREY_REFUGE && !this.isFavored(o.species);
     }
     /** The chance a grab closes on prey: higher where prey is plentiful (a hunter finds and corners it), low where it is rare. */
     _catchChance(c, o) {
@@ -1364,7 +1489,8 @@
       this._record('first-predation', '第一次有生命把另一只整个吞了下去：' + what + '。', c.id, c.species);
     }
     _gain(c, h, amount, active) {
-      c.energy = Math.min(150, c.energy + amount);
+      if (this.isFavored(c.species)) amount *= FAVOR_GAIN; // (眷顾: what it eats goes further)
+      c.energy = Math.min(this.body(c).store, c.energy + amount);
       const src = CARE_KINDS.has(h.kind) ? 'care' : h.kind;
       if (c.income[src] !== undefined) c.income[src] += amount;
       c.income[active ? 'active' : 'passive'] += amount;
@@ -1434,7 +1560,7 @@
     _tryDivide(c, b, chosen) {
       // A cell may divide when it chooses to (DIVIDE) with enough energy, or buds anyway when overfull.
       const need = chosen ? 45 + b.replicationCost : 60 + b.replicationCost;
-      if (c.splitProgress > 0 || c.energy < need || c.age < 60 || c.elder || c.fade > 0) return false;
+      if (c.splitProgress > 0 || c.energy < need || c.age < 60 * b.life || c.elder || c.fade > 0) return false;
       if (stageOf(this.nurture).index < 2) return false;
       if (this.creatures.length + this._reserved >= MAX_CREATURES) return false;
       c.splitProgress = 0.00001; c.thrust = 0; this._reserved++;
@@ -1563,7 +1689,7 @@
         c.age += dt;
         c.phase = (c.phase + dt * 0.8) % TAU;
         c.transferCooldown = Math.max(0, c.transferCooldown - dt);
-        const desiredR = b.radius + clamp(c.energy / 100, 0, 1) * 3; // (well fed looks a little fuller; the build is in b.radius)
+        const desiredR = b.radius + clamp(c.energy / (b.store * 2 / 3), 0, 1) * 3; // (well fed looks a little fuller; the build is in b.radius)
         c.radius += (desiredR - c.radius) * (1 - Math.exp(-dt * 1.5));
         this._digest(c, dt);
         if (c.age < 2) continue;
@@ -1780,7 +1906,7 @@
 
     serialize() {
       return {
-        version: 12, chronicle: this.chronicle, story: this.story, stasis: this.stasis, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
+        version: 13, favors: this.favors, runaway: this.runaway, chronicle: this.chronicle, story: this.story, stasis: this.stasis, predations: this.predations, foodWeb: this.foodWeb, universe: this.universe, lineage: this.lineage, explored: this.map ? packBits(this.explored) : '', discovered: this.discovered, map: this.map, netAcc: this.netAcc, atlas: this.atlas, records: this.records, censusAt: this._censusAt, seed: this.seed, rng: this._rng, time: this.time, nextId: this._nextId, consumed: this.consumed,
         totalFed: this.totalFed, deaths: this.deaths, mutations: this.mutations, transfers: this.transfers, nurture: this.nurture,
         vents: this.vents.map(v => ({ ...v })), spawnAcc: this.spawnAcc, photonAcc: this.photonAcc, cooldowns: { ...this.cooldowns },
         laws: { ...this.laws }, lawLog: this.lawLog.map(l => ({ ...l })),
@@ -1807,9 +1933,9 @@
         const err = new Error('这是旧版（v' + s.version + '）的存档，新版的生命从一个字节重新开始。旧存档会被原样保留。');
         err.oldVersion = s.version; throw err;
       }
-      object(s, '根节点', ['version', 'chronicle', 'story', 'stasis', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
+      object(s, '根节点', ['version', 'favors', 'runaway', 'chronicle', 'story', 'stasis', 'predations', 'foodWeb', 'seed', 'rng', 'time', 'nextId', 'consumed', 'totalFed', 'deaths', 'mutations', 'universe', 'lineage', 'explored', 'discovered', 'map', 'netAcc', 'atlas', 'records', 'censusAt', 'transfers', 'nurture', 'vents', 'spawnAcc', 'photonAcc', 'laws', 'lawLog', 'cooldowns', 'baits', 'rains', 'lights', 'barriers', 'godLog',
         'firstFeed', 'firstGenome', 'longest', 'creatures', 'food', 'effects', 'disturbances', 'events', 'ancestry', 'species']);
-      if (![5, 6, 7, 8, 9, 10, 11, 12].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
+      if (![5, 6, 7, 8, 9, 10, 11, 12, 13].includes(s.version)) throw new Error('这份存档的版本暂时无法读取。');
       // 0.8 saves (version 5) were all carbon worlds.
       this.universe = s.version === 5 ? 'carbon' : oneOf(s.universe, Object.keys(UNIVERSES), '宇宙类型');
       // 0.11 (version 7) worlds may live on a map of their computer.
@@ -1841,10 +1967,24 @@
       this.time = number(s.time, '经过时间', 0, 1e10);
       this.stasis = freshStasis(this.time); // (older worlds: the quiet clock starts when they are opened)
       this.chronicle = []; this.story = freshStory(); this._lastDeath = new Map();
+      this.favors = []; this.runaway = freshRunaway();
+      if (s.version >= 13) {
+        this.favors = array(s.favors, '眷顾', 0, 3).map(raw => { const f = object(raw, '眷顾', ['species', 'until']); return { species: number(f.species, '眷顾', 1, 1e9, true), until: number(f.until, '眷顾', 0, this.time + FAVOR_TIME + 1) }; });
+        const r = object(s.runaway, '失衡记录', ['samples', 'held', 'active', 'muted', 'info', 'diverse']), kinds = Object.keys(RUNAWAY);
+        const byKind = (o, f) => { const x = object(o, '失衡记录', kinds), out = {}; for (const k of Object.keys(x)) out[k] = f(x[k]); return out; };
+        this.runaway = {
+          samples: array(r.samples, '失衡记录', 0, 61).map(v => { const a = array(v, '失衡记录', 5, 5); return [number(a[0], '失衡记录', 0, this.time + 0.001), number(a[1], '失衡记录', 0, MAX_CREATURES, true), number(a[2], '失衡记录', 0, 1e6, true), number(a[3], '失衡记录', 0, 1e9, true), number(a[4], '失衡记录', 0, 1e5)]; }),
+          held: byKind(r.held, v => number(v, '失衡记录', 0, this.time + 0.001)),
+          active: array(r.active, '失衡记录', 0, kinds.length).map(v => oneOf(v, kinds, '失衡种类')),
+          muted: byKind(r.muted, v => number(v, '失衡记录', 0, this.time + RUNAWAY_LET + 1)),
+          info: byKind(r.info, v => { const i = object(v, '失衡记录', ['text', 'species', 'last']); return { text: text(i.text, '失衡记录', 300), species: i.species === null ? null : number(i.species, '失衡记录', 1, 1e9, true), last: number(i.last, '失衡记录', 0, this.time + 0.001) }; }),
+          diverse: bool(r.diverse, '失衡记录')
+        };
+      }
       if (s.version >= 12) {
         this.chronicle = array(s.chronicle, '纪事', 0, MAX_CHRONICLE).map(raw => {
           const c = object(raw, '纪事', ['time', 'kind', 'text', 'species']);
-          return { time: number(c.time, '纪事时间', 0, this.time + 0.001), kind: oneOf(c.kind, ['leader', 'move', 'fall', 'comeback', 'prey', 'age'], '纪事种类'),
+          return { time: number(c.time, '纪事时间', 0, this.time + 0.001), kind: oneOf(c.kind, ['leader', 'move', 'fall', 'comeback', 'prey', 'age', 'runaway', 'god'], '纪事种类'),
             text: text(c.text, '纪事文字', 300), species: c.species === null ? null : number(c.species, '纪事物种', 1, 1e9, true) };
         });
         const t = object(s.story, '纪事状态', ['leader', 'since', 'low', 'went', 'aged', 'lastAt', 'primed']), ids = (v, n) => array(v, '纪事状态', 0, n);
@@ -1877,7 +2017,7 @@
         return { time: number(l.time, '定律时间', 0, this.time + 0.001), source: l.source, law: oneOf(l.law, Object.keys(LAWS), '定律'), from: number(l.from, '定律', -1e6, 1e6), to: number(l.to, '定律', -1e6, 1e6) }; });
       // 0.6.0 called the bait power 'rain'; old saves are read with the new name.
       const cd = object(s.cooldowns, '神力冷却', Object.keys(POWERS));
-      this.cooldowns = {}; for (const k of Object.keys(POWERS)) this.cooldowns[k] = number(cd[k], '神力冷却', 0, 1000);
+      this.cooldowns = {}; for (const k of Object.keys(POWERS)) this.cooldowns[k] = number(k === 'favor' && cd[k] === undefined ? 0 : cd[k], '神力冷却', 0, 1000); // (眷顾 came in 0.19)
       this.baits = array(s.baits, '撒饵', 0, 4).map(raw => { const r = object(raw, '撒饵', ['x', 'y', 'left', 'acc', 'v']);
         return { x: number(r.x, '撒饵', 0, W), y: number(r.y, '撒饵', 0, H), left: number(r.left, '撒饵', 0, 40, true), acc: number(r.acc, '撒饵', 0, 50), v: number(r.v, '撒饵', 0, 255, true) }; });
       this.lights = array(s.lights, '光照', 0, 3).map(raw => { const l = object(raw, '光照', ['x', 'y', 'r', 'left']);
@@ -1886,8 +2026,8 @@
         return { x1: number(b.x1, '屏障', 0, W), y1: number(b.y1, '屏障', 0, H), x2: number(b.x2, '屏障', 0, W), y2: number(b.y2, '屏障', 0, H), left: number(b.left, '屏障', 0, 1800) }; });
       this.godLog = array(s.godLog, '神力记录', 0, 300).map(raw => { const g = object(raw, '神力记录', ['time', 'source', 'power', 'params']);
         if (typeof g.source !== 'string' || !SOURCE_RE.test(g.source)) throw new Error('存档中的神力来源无效。');
-        const prm = object(g.params, '神力参数', ['x', 'y', 'vent', 'x1', 'y1', 'x2', 'y2']), out = {};
-        for (const k of Object.keys(prm)) out[k] = number(prm[k], '神力参数', -1, 1e5);
+        const prm = object(g.params, '神力参数', ['x', 'y', 'vent', 'x1', 'y1', 'x2', 'y2', 'species']), out = {};
+        for (const k of Object.keys(prm)) out[k] = number(prm[k], '神力参数', -1, k === 'species' ? 1e9 : 1e5);
         return { time: number(g.time, '神力时间', 0, this.time + 0.001), source: g.source, power: oneOf(g.power, Object.keys(POWERS), '神力'), params: out }; });
       this.vents = array(s.vents, '营养泉', VENTS, VENTS).map(raw => {
         const v = object(raw, '营养泉', ['cx', 'cy', 'ax', 'ay', 'fx', 'fy', 'phase', 'share', 'tx', 'ty', 'mineral']);
@@ -1934,7 +2074,7 @@
           species: number(c.species, '物种', 1, 1e9, true), genome: dnaV(c.genome, '基因组'), born: number(c.born, '出生时间', 0, this.time + 0.001),
           x: number(c.x, '横坐标', 0, W), y: number(c.y, '纵坐标', 0, H), vx: number(c.vx, '速度', -500, 500), vy: number(c.vy, '速度', -500, 500),
           heading: number(c.heading, '朝向', 0, TAU + 0.001), thrust: number(c.thrust, '推力', 0, 1), radius: number(c.radius, '体积', 4, 60),
-          energy: number(c.energy, '能量', 0, 150), age: number(c.age, '年龄', 0, 1e10), lifespan: number(c.lifespan, '寿命', 60, 1e6),
+          energy: number(c.energy, '能量', 0, 1e7), age: number(c.age, '年龄', 0, 1e10), lifespan: number(c.lifespan, '寿命', 60, 1e6),
           phase: number(c.phase, '呼吸', 0, TAU + 0.001), state: oneOf(c.state, STATES, '状态'), generation: number(c.generation, '代数', 1, 1e9, true),
           splitProgress: number(c.splitProgress, '分裂进度', 0, 1), eaten: number(c.eaten, '个体进食', 0, 1000000, true),
           children: number(c.children, '子代数', 0, 1e9, true), pc: number(c.pc, '程序位置', 0, MAXG, true),
@@ -2008,7 +2148,7 @@
   const SOURCE_NAMES = { plankton: '浮游生物', photon: '光子', dust: '光尘', flesh: '同伴', prey: '猎物', care: '你喂的' };
 
   Object.assign(BitlingEngine, {
-    WIDTH: W, HEIGHT: H, PLACE_NAMES, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, LAW_PRESETS, SOURCE_NAMES, UNIVERSES, CODES,
+    WIDTH: W, HEIGHT: H, PLACE_NAMES, RUNAWAY, VENTS, POWERS, MAX_CREATURES, MAX_FOOD, MAX_GENOME, OPS, OP_NAMES, STRUCTURAL, STAGES, LAWS, LAW_PRESETS, SOURCE_NAMES, UNIVERSES, CODES,
     translate, translateCodon, decode, describeProgram, bodyOf, byteOf, basesToByte, matchOf, editDistance, stageOf, dietOf, hex,
     buildMap, normalizeProfile, describeMap, MEDIA_NAMES, FOG, FOG_COLS, FOG_ROWS, TIDE_PERIOD, TIDE_REACH
   });

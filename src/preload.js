@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('bitlingHost', {
   snapshot: (snap) => ipcRenderer.send('snapshot', snap),
   openJournal: () => ipcRenderer.send('open-journal'),
   stasis: (text) => ipcRenderer.send('stasis', text),
+  runaway: (text) => ipcRenderer.send('runaway', text),
   showMenu: () => ipcRenderer.send('show-menu'),
   hover: (inside) => ipcRenderer.send('hover', inside),
   setMode: (mode) => ipcRenderer.send('set-mode', mode),

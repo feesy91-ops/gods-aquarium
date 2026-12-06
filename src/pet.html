@@ -37,6 +37,7 @@
     </div>
     <div class="meters porthole-only" id="meters"></div>
     <div class="caption porthole-only" id="caption"></div>
+    <button class="runaway-badge porthole-only" id="runawayBadge" type="button" title="鱼缸开始失衡了，打开观察台看看要不要出手" hidden>⚠ 鱼缸失衡</button>
     <button class="stasis-badge porthole-only" id="stasisBadge" type="button" title="鱼缸很久没有新变化了，打开观察台看看能做什么" hidden>✦ 等你出手</button>
     <div class="notice" id="notice" role="status" aria-live="polite"></div>
     <div class="web-hint web-only" id="webHint" hidden>在这个页面上随便打几个字，就是在喂它 ⌨</div>
@@ -73,6 +74,7 @@
     <aside class="panel obs-only" id="panel">
       <section class="card" id="starCard"></section>
       <section class="card" id="pickCard" hidden></section>
+      <section class="card runaway-card" id="runawayCard" hidden></section>
       <section class="card" id="stasisCard"></section>
       <section class="card" id="chronicleCard"></section>
       <section class="card">
@@ -103,6 +105,7 @@
       <button data-power="current"><b>暖流</b><small></small></button>
       <button data-power="light"><b>光照</b><small></small></button>
       <button data-power="barrier"><b>隔离</b><small></small></button>
+      <button data-power="favor"><b>眷顾</b><small></small></button>
     </div>
     <div class="hint obs-only" id="hint">拖动平移 · 滚轮缩放 · 点一只看看它 · Esc 收起</div>
   </div>

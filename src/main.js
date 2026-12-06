@@ -209,7 +209,7 @@ function menuTemplate() {
     { label: '打字时掉落食物', type: 'checkbox', checked: settings.globalFeed, enabled: hookReady, click: m => { settings.globalFeed = m.checked; saveSettings(); applyClickThrough(); } },
     { label: '鼠标点击和滚轮也算', type: 'checkbox', checked: settings.mouseFeed, enabled: hookReady, click: m => { settings.mouseFeed = m.checked; saveSettings(); applyClickThrough(); } },
     { label: '电脑状态影响鱼缸气候', type: 'checkbox', checked: settings.climate, click: m => { settings.climate = m.checked; saveSettings(); } },
-    { label: '鱼缸久久没有新变化时通知我', type: 'checkbox', checked: settings.stasisNotify, click: m => { settings.stasisNotify = m.checked; saveSettings(); } },
+    { label: '鱼缸久久没有变化或开始失衡时通知我', type: 'checkbox', checked: settings.stasisNotify, click: m => { settings.stasisNotify = m.checked; saveSettings(); } },
     { label: '硬件地图', submenu: [
       { label: hw ? hardwareSummary() : '正在读取这台电脑的配置…', enabled: false },
       { label: '按这台电脑的样子生成地形', type: 'checkbox', checked: settings.hardwareMap, click: m => { settings.hardwareMap = m.checked; saveSettings(); sendHardware(); } },
@@ -303,10 +303,10 @@ ipcMain.on('snapshot', (_e, snap) => { lastSnapshot = snap; if (journal && !jour
 ipcMain.on('open-journal', openJournal);
 // The tank has been quiet for a long time (the engine decides when, at most every hour and then ever more rarely):
 // tell the keeper outside the corner window too. On Windows a tray balloon (a zip build has no Start-menu shortcut for toasts).
-ipcMain.on('stasis', (_e, text) => {
+for (const [channel, title] of [['stasis', '鱼缸平静很久了'], ['runaway', '鱼缸开始失衡了']]) ipcMain.on(channel, (_e, text) => {
   if (typeof text !== 'string' || !settings.stasisNotify) return;
-  const title = '鱼缸平静很久了', body = text.slice(0, 200);
-  log('stasis');
+  const body = text.slice(0, 200);
+  log(channel);
   try {
     if (process.platform === 'win32' && tray) tray.displayBalloon({ title, content: body, iconType: 'info', noSound: true, respectQuietTime: true });
     else if (Notification.isSupported()) { const n = new Notification({ title, body, silent: true }); n.on('click', openObservatory); n.show(); }

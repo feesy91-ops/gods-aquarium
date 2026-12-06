@@ -211,7 +211,7 @@ if (!QUICK) {
     for (let i = 0; i < 6; i++) e.nurtureBy(5);
     run(e, 600, typing);
     const snap = JSON.parse(JSON.stringify(e.serialize()));
-    assert.equal(snap.version, 12); assert.equal(snap.universe, u);
+    assert.equal(snap.version, 13); assert.equal(snap.universe, u);
     const back = new E(snap); assert.equal(back.universe, u); assert.deepEqual(back.serialize(), snap);
   }
   // 0.8 saves (version 5) had no universe field and were all carbon.
@@ -345,7 +345,7 @@ if (!QUICK) {
   const photons = e.food.filter(f => f.kind === 'photon');
   assert.ok(photons.length > 10 && photons.every(f => f.y < g.y + g.h + 600), 'light stays near the shallows');
   // Saved with the world; older saves have no map; null takes it away.
-  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 12);
+  const snap = JSON.parse(JSON.stringify(e.serialize())); assert.equal(snap.version, 13);
   const back = new E(snap); assert.equal(back.map.fingerprint, m.fingerprint); assert.deepEqual(back.serialize(), snap);
   const v6 = JSON.parse(JSON.stringify(cell().serialize())); v6.version = 6; delete v6.map; delete v6.netAcc;
   assert.equal(new E(v6).map, null);
@@ -380,7 +380,7 @@ if (!QUICK) {
   const top = e.atlas.slice().sort((x, y) => y.peak - x.peak)[0];
   assert.ok(top.peak > 0 && top.face.length > 0 && top.regions.length === 0, 'no map, so no regions');
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 12); assert.equal(snap.lineage, '七');
+  assert.equal(snap.version, 13); assert.equal(snap.lineage, '七');
   assert.deepEqual(new E(snap).serialize(), snap);
   // An older world opens its atlas without pretending its old firsts are news.
   const old = JSON.parse(JSON.stringify(e.serialize())); old.version = 7; delete old.atlas; delete old.records; delete old.censusAt; delete old.lineage;
@@ -504,8 +504,8 @@ if (!QUICK) {
   // Saved and restored exactly, prey in the belly included; and a v9 save (no prey income, no food web) still opens.
   e.spawnAcc = 0; // (isolate() switched ambient food off with a value no save would hold)
   const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 12); assert.deepEqual(new E(snap).serialize(), snap);
-  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb; delete v9.stasis; delete v9.chronicle; delete v9.story;
+  assert.equal(snap.version, 13); assert.deepEqual(new E(snap).serialize(), snap);
+  const v9 = JSON.parse(JSON.stringify(snap)); v9.version = 9; delete v9.predations; delete v9.foodWeb; delete v9.stasis; delete v9.chronicle; delete v9.story; delete v9.favors; delete v9.runaway;
   for (const k of v9.creatures) { delete k.income.prey; k.held = k.held.filter(h => h.kind !== 'prey'); }
   v9.events = v9.events.filter(x => !x.sp);
   const old = new E(v9); assert.equal(old.predations, 0); assert.equal(old.creatures[0].income.prey, 0);
@@ -536,10 +536,10 @@ if (!QUICK) {
   e._stasisCheck(bySp()); assert.ok(!e.drainEvents().some(x => x.type === 'stasis'), 'not every census: next time after two hours of quiet');
   const r = e.stasisReport();
   assert.ok(r.quiet >= 3600 && r.suggestions.length >= 1 && r.suggestions.length <= 3, 'a few things to try');
-  assert.ok(r.suggestions.some(x => x.key === 'law:predation'), 'predation is off, so it is one of the ideas');
+  assert.ok(r.suggestions.every(x => !x.key.startsWith('law:')), 'ideas are powers, not rule changes (0.19)');
   // Saved and restored with the clock; an older save starts the clock when it is opened.
   const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).stasis, e.stasis);
-  const v10 = JSON.parse(JSON.stringify(snap)); v10.version = 10; delete v10.stasis; delete v10.chronicle; delete v10.story; const old = new E(v10);
+  const v10 = JSON.parse(JSON.stringify(snap)); v10.version = 10; delete v10.stasis; delete v10.chronicle; delete v10.story; delete v10.favors; delete v10.runaway; const old = new E(v10);
   assert.equal(old.stasis.since, old.time); assert.equal(old.stasis.alerts, 0);
   // Acting resets it, and says so.
   e.step(0.05); const c0 = e.creatures[0]; assert.equal(e.godPower('bait', { x: c0.x, y: c0.y }).ok, true);
@@ -639,10 +639,74 @@ if (!QUICK) { // over a long run, a fed tank keeps changing: nudges are rare
   e.time += 5; e._census(); assert.equal(e.chronicle.filter(c => c.kind === 'fall').length, 1, 'once');
   // Saved and restored; an older save starts with an empty chronicle and a fresh first look.
   e.spawnAcc = 0; const snap = JSON.parse(JSON.stringify(e.serialize()));
-  assert.equal(snap.version, 12); assert.deepEqual(new E(snap).chronicle, e.chronicle); assert.deepEqual(new E(snap).story, e.story);
-  const old = JSON.parse(JSON.stringify(snap)); old.version = 11; delete old.chronicle; delete old.story;
+  assert.equal(snap.version, 13); assert.deepEqual(new E(snap).chronicle, e.chronicle); assert.deepEqual(new E(snap).story, e.story);
+  const old = JSON.parse(JSON.stringify(snap)); old.version = 11; delete old.chronicle; delete old.story; delete old.favors; delete old.runaway;
   const o = new E(old); assert.equal(o.chronicle.length, 0); assert.equal(o.story.primed, false);
   const bad = JSON.parse(JSON.stringify(snap)); bad.chronicle[0].kind = 'lie'; assert.throws(() => new E(bad));
+}
+
+// 24. No hard caps on growth (0.19): the body keeps growing with the genome (only paid for), the larder grows with the body,
+//     build is wider, life span is inherited (and a long life matures later).
+{
+  const code = E.CODES.carbon;
+  const mk = (n, mid, first = 'A') => 'ATG' + 'TAA' + (first + mid + 'A').repeat(n);
+  const short = code.bodyOf(mk(20, 'C')), long = code.bodyOf(mk(400, 'C'));
+  assert.ok(long.radius > 40 && long.radius > short.radius * 2, `long genomes keep growing: ${short.radius.toFixed(1)} → ${long.radius.toFixed(1)}`);
+  assert.ok(long.store > short.store * 4, 'a big body holds more energy');
+  assert.ok(long.upkeep > short.upkeep * 5 && long.replicationCost > short.replicationCost * 5, 'and costs more');
+  const heavy = code.bodyOf(mk(60, 'T')); assert.ok(heavy.size > 1.6, 'build reaches past the old 1.28: ' + heavy.size.toFixed(2));
+  const longLived = code.bodyOf(mk(40, 'A', 'T')), shortLived = code.bodyOf(mk(40, 'A', 'A'));
+  assert.ok(longLived.life > 1.5 && shortLived.life < 0.7, `life ${shortLived.life.toFixed(2)} … ${longLived.life.toFixed(2)}`);
+  assert.ok(Math.abs(code.bodyOf('ACG').life - 1) < 0.2, 'a scrap of a genome is middling, not extreme');
+  const e = cell(), c = isolate(e, mk(40, 'A', 'T'));
+  const kid = e._createCreature(c.x, c.y, c.genome, 2, c.id, c.species, []);
+  assert.ok(kid.lifespan > 3600 * 1.5 * 0.8, 'a long-lived line lives long');
+  c.energy = 1e4; c.age = 70; assert.equal(e._tryDivide(c, e.body(c), true), false, 'and matures later (70 s is too young)');
+  c.age = 60 * e.body(c).life + 1; assert.equal(e._tryDivide(c, e.body(c), true), true);
+  const w = cell(), k = isolate(w, mk(300, 'C')); k.energy = 900; w.spawnAcc = 0;
+  const snap = JSON.parse(JSON.stringify(w.serialize())); assert.equal(new E(snap).creatures.find(x => x.id === k.id).energy, 900, 'more than the old 150 survives a save');
+}
+// 25. 眷顾 (favour, 0.19): a branch is spared and fed better for ten minutes; logged; saved.
+{
+  const e = cell(), c = isolate(e, 'ATGTAA' + 'ATAA'.repeat(60)); e.laws.predation = 1;
+  const o = e._createCreature(c.x + 30, c.y, 'ACG', 1, null, c.species + 1, []); o.age = 100; o.energy = 40; e.creatures.push(o);
+  e._spN.set(o.species, 50);
+  assert.ok(e._canSwallow(c, o), 'a big one could swallow it');
+  assert.equal(e.godPower('favor', { x: o.x, y: o.y }).ok, true);
+  assert.ok(e.isFavored(o.species)); assert.equal(e._canSwallow(c, o), false, 'not while favoured');
+  e.laws.predation = 0; const before = o.energy; c.held = []; e._grab(c); assert.ok(o.energy >= before, 'not bitten');
+  assert.equal(e.godPower('favor', { x: o.x, y: o.y }).ok, false, 'cooldown');
+  e.spawnAcc = 0; const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).favors, e.favors);
+  e.time += 601; assert.equal(e.isFavored(o.species), false, 'ten minutes');
+  const old = JSON.parse(JSON.stringify(snap)); old.version = 12; delete old.favors; delete old.runaway; delete old.cooldowns.favor;
+  old.godLog = old.godLog.filter(g => g.power !== 'favor'); assert.equal(new E(old).favors.length, 0);
+}
+// 26. Runaway (0.19): signs of tipping are raised once per episode; the keeper can let it be (quiet for 3 h) or act.
+{
+  const e = cell(); run(e, 120, typing);
+  const g = e.creatures[0].genome, A = e.creatures[0].species, B = e._newSpecies(g + 'ACGTACGT', A).id;
+  const fill = (n, sp) => { for (let i = 0; i < n; i++) { const k = e._createCreature(1000 + (i % 20) * 25, 1200 + Math.floor(i / 20) * 25, g, 3, null, sp, []); k.age = 100; e.creatures.push(k); } };
+  const bySp = () => { const m = new Map(); for (const c of e.creatures) { const x = m.get(c.species) || { n: 0, any: c }; x.n++; m.set(c.species, x); } return m; };
+  e.creatures = []; fill(95, A); e.spawnAcc = -1e9; e.drainEvents();
+  for (let i = 0; i < 15; i++) { e.time += 60; e._runawayCheck(bySp()); }
+  assert.equal(e.runaway.active.length, 0, 'a young tank that is all the founder\'s line is not a runaway');
+  e.creatures = []; fill(45, A); fill(45, B); e.time += 60; e._runawayCheck(bySp()); assert.equal(e.runaway.diverse, true);
+  e.creatures = []; fill(90, A); fill(5, B);
+  for (let i = 0; i < 9; i++) { e.time += 60; e._runawayCheck(bySp()); }
+  assert.equal(e.runaway.active.length, 0, 'nine minutes is not yet an episode');
+  e.time += 60; e._runawayCheck(bySp()); e.time += 60; e._runawayCheck(bySp());
+  assert.deepEqual(e.runaway.active, ['monopoly']);
+  const ev = e.drainEvents().filter(x => x.type === 'runaway'); assert.equal(ev.length, 1, 'raised once'); assert.match(ev[0].text, /一家独大/);
+  const rep = e.runawayReport().active[0];
+  assert.ok(rep.suggestions.length >= 2 && rep.suggestions.every(s => ['barrier', 'favor', 'bait', 'current', 'feed', 'light'].includes(s.key)), 'powers only, no laws');
+  assert.ok(e.chronicle.some(c => c.kind === 'runaway'));
+  e.time += 60; e._runawayCheck(bySp()); assert.equal(e.drainEvents().filter(x => x.type === 'runaway').length, 0, 'not again while it lasts');
+  assert.equal(e.respondRunaway('monopoly', 'let').ok, true); assert.equal(e.runaway.active.length, 0);
+  assert.ok(e.chronicle.some(c => c.kind === 'god' && /随它去/.test(c.text)));
+  for (let i = 0; i < 20; i++) { e.time += 60; e._runawayCheck(bySp()); } assert.equal(e.runaway.active.length, 0, 'let be: quiet for a while');
+  e.spawnAcc = 0; const snap = JSON.parse(JSON.stringify(e.serialize())); assert.deepEqual(new E(snap).runaway, e.runaway);
+  e.creatures = e.creatures.slice(0, 20); e.time += 60; e._runawayCheck(bySp()); e.time += 60; e._runawayCheck(bySp());
+  assert.ok(e.runaway.active.includes('collapse'), 'a collapse is raised within a minute');
 }
 
 if (!QUICK) { // a world with predation lives on, and some do become hunters (fixed seeds: same answer every time)

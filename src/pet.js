@@ -404,6 +404,7 @@
       if (m) cut = { kind: 'event', who: m.id, species: m.species, why: '一个新物种刚刚分出来', label: ev.text, rank: 3, hold: 16 };
     } else if (ev.type === 'milestone' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '一个“第一次”', label: ev.text, rank: 3, hold: 14 };
     else if (ev.type === 'story' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '鱼缸纪事', label: ev.text, rank: 3, hold: 15 };
+    else if (ev.type === 'runaway' && c) cut = { kind: 'event', who: c.id, species: c.species, why: '鱼缸开始失衡', label: ev.text.replace(/要不要出手，由你决定。$/, '').replace(/^鱼缸开始失衡（(.+?)）：/, '$1：'), rank: 4, hold: 18 };
     else if (ev.type === 'predation' && c && renderTime - director.lastHunt > 150) { director.lastHunt = renderTime; cut = { kind: 'event', who: c.id, species: c.species, why: '捕食现场', label: ev.text, rank: 2, hold: 12 }; }
     if (cut && (!director.pending || cut.rank >= director.pending.rank)) { director.pending = cut; director.refreshAt = 0; }
   }
@@ -495,6 +496,16 @@
         const c = engine.creatureById(ev.who);
         if (c && visible(c.x, c.y, 0)) queueHighlight(ev.type === 'story' ? '鱼缸纪事' : ev.type === 'species' ? '一个新物种刚刚分出来' : '一个“第一次”', ev.text, c.species);
       }
+      if (ev.type === 'runaway') { // the tank is tipping: tell the keeper, who decides (see the engine's runaway)
+        history.push({ type: ev.type, text: ev.text, time: ev.time, date: new Date().toISOString() }); if (history.length > 150) history.shift();
+        if (announce) {
+          notice(ev.text.replace(/要不要出手，由你决定。$/, '') + '要不要出手？', 15000);
+          $('runawayBadge').hidden = mode === 'observatory';
+          if (host && host.runaway) host.runaway(ev.text);
+          renderPanel(true);
+        }
+        continue;
+      }
       if (ev.type === 'stasis') { // the tank has been quiet for a long time: nudge the god (see the engine's stasis)
         history.push({ type: ev.type, text: ev.text, time: ev.time, date: new Date().toISOString() }); if (history.length > 150) history.shift();
         if (announce) onStasis(ev);
@@ -539,15 +550,15 @@
   function biggestSpecies() { const m = new Map(); let top = null, n = 0; for (const c of engine.creatures) { const k = (m.get(c.species) || 0) + 1; m.set(c.species, k); if (k > n) { n = k; top = c.species; } } return top; }
   /** Point the camera at a place for a suggestion (and stop following, so it stays there). */
   function lookAt(x, y, z) { freeCam = true; cam.x = x; cam.y = y; if (z) cam.z = z; syncButtons(); }
-  function stasisAction(key) {
+  /** A suggested act (from the stasis or runaway card): take the camera to where it applies and pick up the tool. */
+  function stasisAction(key, species = null) {
     if (key === 'feed') { manualFeed(); return; }
-    if (key === 'law:predation') {
-      const res = engine.amendLaw('predation', 1, 'user');
-      if (res.ok) { notice('捕食开启了：大得多的会有机会把小的整个吞下。', 6000); save(); renderLaws(); } else notice('没能开启捕食：' + res.reason + '。', 4000);
-      renderPanel(true); return;
-    }
     if (mode !== 'observatory') setMode('observatory');
-    if (key === 'barrier') { const sp = biggestSpecies(); if (sp !== null) { const cl = clusterOf(sp); if (cl) lookAt(cl.x, cl.y, 0.6); } }
+    if (key === 'barrier' || key === 'favor' || (key === 'bait' && species !== null)) {
+      const sp = species !== null ? species : biggestSpecies();
+      if (sp !== null) { const cl = clusterOf(sp); if (cl) { lookAt(cl.x, cl.y, 0.6); if (key === 'bait') { selectTool('bait'); return; } } }
+      if (key === 'favor' || key === 'barrier') { selectTool(key); return; }
+    }
     if (key === 'bait' && engine.map) { // the nearest region not yet found
       const z = engine.map.zones.filter(z => !engine.isFound(z.kind, z.index)).sort((a, b) => Math.hypot(a.x + a.w / 2 - cam.x, a.y + a.h / 2 - cam.y) - Math.hypot(b.x + b.w / 2 - cam.x, b.y + b.h / 2 - cam.y))[0];
       if (z) lookAt(z.x + z.w / 2, z.y + z.h / 2, 0.35);
@@ -577,6 +588,30 @@
     card.append(ol);
     if (engine.chronicle.length > 4 || highlights.length > 3) { const more = el('button', 'adopt', '在手记里看全部'); more.addEventListener('click', openJournal); card.append(more); }
   }
+  const ACT_LABEL = { feed: '投一点', barrier: '去划一道墙', bait: '去撒饵', light: '去打光', current: '去挪营养泉', favor: '去眷顾' };
+  /** The runaway card: what is tipping, a few ways to act (powers only), and "let it be". Hidden when all is well. */
+  let runawayKey = '';
+  function renderRunaway() {
+    const card = $('runawayCard'), r = engine.runawayReport(), key = JSON.stringify(r.active.map(a => [a.kind, a.text]));
+    $('runawayBadge').hidden = !r.active.length || mode === 'observatory';
+    if (key === runawayKey) return; runawayKey = key;
+    card.hidden = !r.active.length; card.replaceChildren();
+    if (!r.active.length) return;
+    const h = el('h3', '', '⚠ 鱼缸开始失衡'); h.append(el('small', '', '要不要出手，由你决定')); card.append(h);
+    for (const a of r.active) {
+      const box = el('div', 'kind'); box.append(el('b', '', a.name), el('p', 'meta', a.text + '。'));
+      const list = el('ol', 'ideas');
+      for (const sg of a.suggestions) {
+        const li = el('li', '', sg.text);
+        if (ACT_LABEL[sg.key]) { const b = el('button', 'adopt', ACT_LABEL[sg.key]); b.addEventListener('click', () => stasisAction(sg.key, sg.species)); li.append(b); }
+        list.append(li);
+      }
+      const let_ = el('button', 'adopt let', '随它去');
+      let_.title = '不干预，看它自己演下去：三小时内不再为这件事提醒你';
+      let_.addEventListener('click', () => { const res = engine.respondRunaway(a.kind, 'let', 'user'); if (res.ok) { notice('好，随它去。', 3000); save(); } renderPanel(true); });
+      box.append(list, let_); card.append(box);
+    }
+  }
   function renderStasis() {
     const card = $('stasisCard'); card.replaceChildren();
     const h = el('h3', '', '演化动态'); h.append(el('small', '', '多久没有新变化了')); card.append(h);
@@ -587,10 +622,9 @@
     card.append(el('p', 'meta', ripe ? `已经平静了 ${span(r.quiet)}。也许该你出手了：` : `平静满 ${span(r.threshold)} 会提醒你。新的“第一次”、新站稳的一支、族群比例的大变化、你用神力或改定律，都会让它重新计时。`));
     if (!ripe && !stasisFlag) return;
     const list = el('ol', 'ideas');
-    const label = { feed: '投一点', 'law:predation': '开启捕食', barrier: '去划一道墙', bait: '去撒饵', light: '去打光', current: '去挪营养泉' };
     for (const sg of r.suggestions) {
       const li = el('li', '', sg.text);
-      if (label[sg.key]) { const b = el('button', 'adopt', label[sg.key]); b.addEventListener('click', () => stasisAction(sg.key)); li.append(b); }
+      if (ACT_LABEL[sg.key]) { const b = el('button', 'adopt', ACT_LABEL[sg.key]); b.addEventListener('click', () => stasisAction(sg.key, sg.species)); li.append(b); }
       list.append(li);
     }
     card.append(list);
@@ -699,7 +733,8 @@
     bait: '点一处水面，往那里撒一把饵料',
     current: toolStep => toolStep ? '再点一下：营养泉要漂去的地方' : '先点一处营养泉（发着暖光的那几团）',
     light: '点一处水面，那里会照进一束光，浮游生物长得更快',
-    barrier: '按住拖出一道光墙，把两边暂时隔开'
+    barrier: '按住拖出一道光墙，把两边暂时隔开',
+    favor: '点一只生命：它这一支接下来十分钟不会被吞、不会被吸，吃得更饱'
   };
   function selectTool(name) {
     tool = name; toolState = null;
@@ -715,7 +750,7 @@
     return res;
   }
   function aimTool(w) {
-    if (tool === 'bait' || tool === 'light') return usePower(tool, { x: w.x, y: w.y });
+    if (tool === 'bait' || tool === 'light' || tool === 'favor') return usePower(tool, { x: w.x, y: w.y });
     if (tool === 'current') {
       if (!toolState) {
         let best = -1, bd = 700;
@@ -738,6 +773,7 @@
   $('expandBtn').addEventListener('click', () => setMode('observatory'));
   $('collapseBtn').addEventListener('click', () => setMode('porthole'));
   $('followBtn').addEventListener('click', () => { freeCam = !freeCam; if (!freeCam && cam.z < 0.25) cam.z = 0.45; director.refreshAt = 0; syncButtons(); });
+  $('runawayBadge').addEventListener('click', () => { setMode('observatory'); setTimeout(() => $('runawayCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 400); });
   $('stasisBadge').addEventListener('click', () => { setMode('observatory'); setTimeout(() => $('stasisCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 400); });
   $('autoBtn').addEventListener('click', () => { if (focus.mode === 'auto' && !freeCam) return; watchAuto(false); if (cam.z < 0.25) cam.z = 0.45; });
   const fitZoom = () => Math.min((width - 340) / W, (height - 60) / H) * 0.95;
@@ -792,8 +828,8 @@
     mode = m;
     if (m !== 'observatory') $('atlas').hidden = true;
     document.body.classList.toggle('observatory', m === 'observatory');
-    if (m === 'observatory') { freeCam = false; cam.z = 0.5; $('stasisBadge').hidden = true; renderPanel(true); updatePowerButtons(); }
-    else { selectTool(null); freeCam = false; pickedId = null; cam.z = portholeZoom; const c = star(); if (c) { cam.x = c.x; cam.y = c.y; } if (stasisFlag) $('stasisBadge').hidden = false; }
+    if (m === 'observatory') { freeCam = false; cam.z = 0.5; $('stasisBadge').hidden = true; $('runawayBadge').hidden = true; renderPanel(true); updatePowerButtons(); }
+    else { selectTool(null); freeCam = false; pickedId = null; cam.z = portholeZoom; const c = star(); if (c) { cam.x = c.x; cam.y = c.y; } if (stasisFlag) $('stasisBadge').hidden = false; if (engine && engine.runaway.active.length) $('runawayBadge').hidden = false; }
     syncButtons();
     if (host) host.setMode(m);
   }
@@ -1344,9 +1380,9 @@
       ctx.strokeStyle = 'rgba(220,245,255,.6)'; ctx.lineWidth = 2 * px; ctx.setLineDash([8 * px, 6 * px]);
       ctx.beginPath(); ctx.moveTo(toolState.x1, toolState.y1); ctx.lineTo(toolState.x2, toolState.y2); ctx.stroke(); ctx.setLineDash([]);
     }
-    if (hover && (tool === 'bait' || tool === 'light' || (tool === 'current' && toolState))) {
-      ctx.strokeStyle = tool === 'light' ? 'rgba(255,236,170,.5)' : 'rgba(200,230,240,.5)'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([6 * px, 6 * px]);
-      ctx.beginPath(); ctx.arc(hover.x, hover.y, tool === 'light' ? 450 : tool === 'bait' ? 240 : 120, 0, 6.28); ctx.stroke(); ctx.setLineDash([]);
+    if (hover && (tool === 'bait' || tool === 'light' || tool === 'favor' || (tool === 'current' && toolState))) {
+      ctx.strokeStyle = tool === 'light' || tool === 'favor' ? 'rgba(255,236,170,.5)' : 'rgba(200,230,240,.5)'; ctx.lineWidth = 1.5 * px; ctx.setLineDash([6 * px, 6 * px]);
+      ctx.beginPath(); ctx.arc(hover.x, hover.y, tool === 'light' ? 450 : tool === 'bait' ? 240 : tool === 'favor' ? 140 : 120, 0, 6.28); ctx.stroke(); ctx.setLineDash([]);
     }
   }
   /* Every particle is made of a byte; typed food shows its own character (a random one from its key category). */
@@ -1477,6 +1513,10 @@
     const energyLight = clamp(c.energy / 65, .35, 1) * (c.elder ? .7 : 1) * (c.state === 'dormant' ? .6 : 1);
     ctx.save(); ctx.translate(c.x, c.y);
     ctx.globalAlpha = clamp(c.age / 2, 0, 1) * (1 - fade);
+    if (favored.has(c.species)) { // (眷顾: a soft gold ring)
+      ctx.strokeStyle = `rgba(255,226,150,${.35 + .2 * Math.sin(t * 2.4 + c.phase)})`; ctx.lineWidth = 1.6 * px;
+      ctx.beginPath(); ctx.arc(0, 0, r * 1.9, 0, 6.28); ctx.stroke();
+    }
     const halo = ctx.createRadialGradient(0, 0, r * .2, 0, 0, r * 3.2);
     halo.addColorStop(0, `hsla(${h},${sat + 10}%,72%,${(sleep ? .07 : .14) * (.6 + p.glow * .8) * glowF})`); halo.addColorStop(1, `hsla(${h},60%,60%,0)`);
     ctx.fillStyle = halo; ctx.fillRect(-r * 3.2, -r * 3.2, r * 6.4, r * 6.4);
@@ -1706,8 +1746,10 @@
     ctx.fillStyle = 'rgba(236,246,240,.8)'; ctx.fillText(`「${sp ? sp.name : '?'}」`, cl.x, cl.y - r - 6 * px);
   }
 
+  let favored = new Set();
   function draw() {
     if (!engine) return;
+    favored = new Set(engine.favors.filter(f => f.until > engine.time).map(f => f.species));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     drawWater();
@@ -1793,7 +1835,7 @@
     const sh = engine.body(c).shape, fm = engine.form(c);
     if (sh.sites < 2) return '体形：还是一团（基因太短，装不下体形）';
     const kind = sh.aspect > 1.35 ? '长梭形' : sh.aspect < 0.75 ? '扁圆盘' : sh.aspect > 1.12 ? '椭圆' : sh.aspect < 0.9 ? '宽椭圆' : '近圆形';
-    const size = engine.body(c).size || 1, parts = [size > 1.12 ? '大个子' : size < 0.9 ? '小个子' : null, kind].filter(Boolean);
+    const b = engine.body(c), size = b.size || 1, life = b.life || 1, parts = [size > 1.15 ? '大个子' : size < 0.8 ? '小个子' : null, life > 1.25 ? '长寿' : life < 0.7 ? '短命' : null, kind].filter(Boolean);
     if (sh.frill > 0.3) parts.push(sh.lobes + ' 道褶边');
     if (sh.taper > 0.4) parts.push('前端尖'); else if (sh.taper < -0.4) parts.push('前端钝');
     const fx = [];
@@ -1801,8 +1843,9 @@
     if (fm.turn < 2.3) fx.push('转身慢');
     if (fm.across > 1.15) fx.push('扫过的面宽');
     if (fm.absorb > 1.15) fx.push('消化快');
-    if (fm.upkeep > 0.006 || size > 1.12) fx.push('维持费力');
-    if (size < 0.9) fx.push('省力');
+    if (fm.upkeep > 0.006 || size > 1.15) fx.push('维持费力');
+    if (size < 0.8) fx.push('省力');
+    if (life > 1.25) fx.push('成熟得晚'); else if (life < 0.7) fx.push('成熟得早');
     return '体形：' + parts.join('，') + (fx.length ? '（' + fx.join(' · ') + '）' : '');
   }
   function creatureCard(card, c, title, isStar) {
@@ -1857,6 +1900,7 @@
     if (mode !== 'observatory') return;
     const now = performance.now(); if (!force && now - lastPanel < 1000) return; lastPanel = now;
     focusCard($('starCard'));
+    renderRunaway();
     renderStasis();
     renderChronicle();
     const pick = engine.creatureById(pickedId), same = pick && focus.mode === 'creature' && pick.id === followId;
@@ -2117,7 +2161,7 @@
     const dietBy = new Map(s.speciesAlive.map(a => [a.id, isDigital() ? a.diet.label.replace('浮游猎手', '算力猎手').replace('随波吸收', '随流吸收').replace(/浮游生物/g, '算力包') : a.diet.label]));
     const species = engine.species.slice(-60).map(sp => ({ ...sp, program: prog(sp.founder), diet: dietBy.get(sp.id) || null, parentName: sp.parent ? (engine.speciesOf(sp.parent) || {}).name || '更早的物种' : null }));
     return { summary: s, living, ancestry, species, history: history.slice(-80), time: engine.time, stasis: engine.stasisReport(),
-      chronicle: engine.chronicle.slice(-120), highlights: highlights.map(h => ({ ...h, speciesName: h.species ? (engine.speciesOf(h.species) || {}).name || null : null })) };
+      runaway: engine.runawayReport(), chronicle: engine.chronicle.slice(-120), highlights: highlights.map(h => ({ ...h, speciesName: h.species ? (engine.speciesOf(h.species) || {}).name || null : null })) };
   }
 
   /* ---------------- start ---------------- */
@@ -2151,7 +2195,7 @@
     // The journal wants fresh news every 1.5 s while it is open; otherwise a snapshot every 15 s is plenty.
     let snapAt = -Infinity;
     setInterval(() => {
-      caption(); checkStasisFlag(); if (mode === 'observatory') renderPanel(false);
+      caption(); checkStasisFlag(); if (mode === 'observatory') renderPanel(false); else if (engine) $('runawayBadge').hidden = !engine.runaway.active.length;
       const now = performance.now();
       if (host && (view.journal || now - snapAt > 15000)) { snapAt = now; host.snapshot(snapshot()); }
     }, 1500);
