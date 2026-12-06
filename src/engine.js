@@ -1572,7 +1572,7 @@
         genome, c.generation + 1, c.id, species, notes.slice(0, 12));
       child.age = 2;
       child.energy = c.energy / 2; c.energy /= 2;
-      child.heading = angle; child.vx = Math.cos(angle) * 9; child.vy = Math.sin(angle) * 9;
+      child.heading = angle % TAU; child.vx = Math.cos(angle) * 9; child.vy = Math.sin(angle) * 9;
       c.x = clamp(c.x - Math.cos(angle) * sep * 0.6, 42, W - 42); c.y = clamp(c.y - Math.sin(angle) * sep * 0.6, 40, H - 80);
       c.vx = -child.vx; c.vy = -child.vy; c.children++;
       this.creatures.push(child);
@@ -1797,7 +1797,8 @@
           id: number(c.id, '生命编号', 1, maxId, true), parentId: c.parentId === null ? null : number(c.parentId, '亲代编号', 1, maxId, true),
           species: number(c.species, '物种', 1, 1e9, true), genome: dnaV(c.genome, '基因组'), born: number(c.born, '出生时间', 0, this.time + 0.001),
           x: number(c.x, '横坐标', 0, W), y: number(c.y, '纵坐标', 0, H), vx: number(c.vx, '速度', -500, 500), vy: number(c.vy, '速度', -500, 500),
-          heading: number(c.heading, '朝向', 0, TAU + 0.001), thrust: number(c.thrust, '推力', 0, 1), radius: number(c.radius, '体积', 4, 60),
+          // Older builds saved newborn headings up to a quarter turn past TAU.
+          heading: number(c.heading, '朝向', 0, TAU + Math.PI / 2 + 0.001) % TAU, thrust: number(c.thrust, '推力', 0, 1), radius: number(c.radius, '体积', 4, 60),
           energy: number(c.energy, '能量', 0, 150), age: number(c.age, '年龄', 0, 1e10), lifespan: number(c.lifespan, '寿命', 60, 1e6),
           phase: number(c.phase, '呼吸', 0, TAU + 0.001), state: oneOf(c.state, STATES, '状态'), generation: number(c.generation, '代数', 1, 1e9, true),
           splitProgress: number(c.splitProgress, '分裂进度', 0, 1), eaten: number(c.eaten, '个体进食', 0, 1000000, true),

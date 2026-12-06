@@ -52,6 +52,31 @@
 
   /* ---------------- persistence ---------------- */
   const LOCAL_KEY = 'bitling.desktop.preview';
+  let browserSaveIssue = null;
+  function browserSaveCandidates() {
+    try {
+      const text = localStorage.getItem(LOCAL_KEY);
+      return text === null ? [] : [{ name: 'main', text }];
+    } catch {
+      // Inaccessible storage is not proof that there is no old save.
+      browserSaveIssue = 'unavailable';
+      return [];
+    }
+  }
+  function showBrowserSaveIssue() {
+    const message = browserSaveIssue === 'unreadable'
+      ? '旧存档读不出来，仍留在此浏览器。这一缸是临时的，不会自动覆盖旧档。'
+      : '暂时无法读取浏览器存档。这一缸是临时的，不会自动保存。';
+    if (WEB) {
+      const hint = $('webHint');
+      hint.textContent = message;
+      hint.classList.add('save-warning');
+      hint.setAttribute('role', 'status');
+      hint.hidden = false;
+    } else {
+      setTimeout(() => notice(message, 12000), 1200);
+    }
+  }
   function packSave() {
     return JSON.stringify({ format: 'bitling-aquarium', version: 4, savedAt: new Date().toISOString(), engine: engine.serialize(),
       history, popHistory, view: { followId, adopted: focus.mode === 'creature', portholeZoom, focus: { ...focus } } });
@@ -83,7 +108,7 @@
   }
   async function loadInitial() {
     if (host) tank = await host.getTank();
-    const candidates = host ? await host.loadCandidates() : (localStorage.getItem(LOCAL_KEY) ? [{ name: 'main', text: localStorage.getItem(LOCAL_KEY) }] : []);
+    const candidates = host ? await host.loadCandidates() : browserSaveCandidates();
     const failed = []; let oldVersion = 0;
     for (const c of candidates) {
       try {
@@ -93,14 +118,17 @@
       } catch (err) { failed.push(c.name); if (err && err.oldVersion) oldVersion = err.oldVersion; }
     }
     if (!engine) {
+      // A temporary tank must never overwrite a save we failed to read.
+      if (!host && failed.length) browserSaveIssue = 'unreadable';
+      if (browserSaveIssue) showBrowserSaveIssue();
       // A new tank: the keeper drops in the first byte (in the browser preview only with ?setup=1).
       const wantSetup = host || WEB || new URLSearchParams(location.search).get('setup') === '1';
       if (wantSetup && !introSeen()) await showIntro('开始');
       const first = wantSetup ? await firstByteSetup() : { byte: null, name: '', predation: new URLSearchParams(location.search).get('predation') === '1' };
       engine = new E(null, { universe: tank.universe, founderByte: first.byte, lineage: first.name || undefined, predation: first.predation === true });
       if (first.byte !== null) droppedByte = { ch: first.byte === 0x20 ? '␣' : first.byte >= 0x20 && first.byte < 0x7f ? String.fromCharCode(first.byte) : '·', bits: first.byte.toString(2).padStart(8, '0'), genome: engine.creatures[0].genome, t0: performance.now() + 300, reveal: 0 };
-      if (oldVersion) setTimeout(() => notice((oldVersion >= 4 ? '底层换成了“字节化学”。' : '世界变大了。') + '新的生命从一个字节重新开始，旧鱼缸已原样保存在存档文件夹的 damaged 里。', 12000), 1200);
-      else if (failed.length) setTimeout(() => notice('旧存档读不出来，已原样另存到 damaged 文件夹。这里先开一缸新的。', 10000), 1200);
+      if (host && oldVersion) setTimeout(() => notice((oldVersion >= 4 ? '底层换成了“字节化学”。' : '世界变大了。') + '新的生命从一个字节重新开始，旧鱼缸已原样保存在存档文件夹的 damaged 里。', 12000), 1200);
+      else if (host && failed.length) setTimeout(() => notice('旧存档读不出来，已原样另存到 damaged 文件夹。这里先开一缸新的。', 10000), 1200);
     }
     syncTankUniverse();
     // The map of this computer (or, in the browser preview, a made-up one with ?map=demo).
@@ -302,7 +330,7 @@
   function syncTankUniverse() { if (engine.universe !== tank.universe) { tank.universe = engine.universe; if (host) host.tankUniverse(engine.universe); } }
   let saveBlocked = false; // (set while the web trial is being cleared, so the page does not save itself back on the way out)
   function save() {
-    if (!engine || saveBlocked) return;
+    if (!engine || saveBlocked || browserSaveIssue) return;
     const text = packSave();
     if (host) host.save(text); else try { localStorage.setItem(LOCAL_KEY, text); } catch {}
   }
@@ -698,11 +726,12 @@
     $('webRestartBtn').addEventListener('click', () => {
       const btn = $('webRestartBtn');
       if (Date.now() - restartArmed > 4000) {
-        restartArmed = Date.now(); btn.textContent = '再点一次：清空'; btn.classList.add('on');
+        restartArmed = Date.now(); btn.textContent = browserSaveIssue ? '再点一次：删除存档' : '再点一次：清空'; btn.classList.add('on');
         setTimeout(() => { if (Date.now() - restartArmed >= 4000) { btn.textContent = '重来'; btn.classList.remove('on'); } }, 4100);
         return;
       }
-      try { localStorage.removeItem(LOCAL_KEY); } catch {}
+      try { localStorage.removeItem(LOCAL_KEY); }
+      catch { restartArmed = 0; btn.textContent = '重来'; btn.classList.remove('on'); notice('没能清空浏览器存档，没有重载。'); return; }
       saveBlocked = true; location.reload();
     });
     // Clicking (or tapping) the water drops food too: on a phone that is the only way to feed.
@@ -713,7 +742,7 @@
     const dashHead = $('envBox').parentElement.querySelector('h3'), small = document.createElement('small'); small.textContent = '网页版读不到电脑的状态，天气保持平常'; dashHead.replaceChildren('示意电脑 ', small);
     $('hint').dataset.web = '1';
     $('webPanelBtn').addEventListener('click', () => document.body.classList.toggle('panel-open')); // (clicking the water is a little food too, as clicks anywhere are on the desktop)
-    setInterval(() => { if (engine) $('webHint').hidden = engine.getStage().index >= 2 || mode !== 'observatory'; }, 1000);
+    setInterval(() => { if (engine && !browserSaveIssue) $('webHint').hidden = engine.getStage().index >= 2 || mode !== 'observatory'; }, 1000);
   }
   $('journalBtn').addEventListener('click', openJournal);
   $('obsJournalBtn').addEventListener('click', openJournal);

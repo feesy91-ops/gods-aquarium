@@ -588,6 +588,32 @@ if (!QUICK) { // a world with predation lives on, and some do become hunters (fi
   }
 }
 
+
+// Immediate split saves must reopen, including snapshots created by older writers.
+{
+  const e = new E(null, { founderByte: 65, seed: 7 });
+  const parent = e.creatures[0];
+  parent.heading = 6.2;
+  parent.energy = 110;
+  parent.age = 100;
+  parent.splitProgress = .999;
+  e.step(.05, {});
+  assert.equal(e.creatures.length, 2);
+  const newborn = e.creatures[1];
+  assert.ok(newborn.heading >= 0 && newborn.heading < 2 * Math.PI);
+  const snapshot = JSON.parse(JSON.stringify(e.serialize()));
+  const verifyFamily = restored => {
+    assert.deepEqual(restored.creatures.map(c => c.generation), [1, 2]);
+    assert.equal(restored.creatures[1].parentId, parent.id);
+    assert.equal(restored.creatures[1].heading, newborn.heading);
+  };
+  verifyFamily(new E(snapshot));
+  snapshot.creatures[1].heading += 2 * Math.PI; // previous writer omitted normalization
+  verifyFamily(new E(snapshot));
+  snapshot.creatures[1].heading = 20;
+  assert.throws(() => new E(snapshot), /朝向/);
+}
+
 // 11. From one byte: does a population form, and what do they live on? (fast-forwarded)
 const t0 = Date.now();
 for (let trial = 0; trial < (QUICK ? 0 : 2); trial++) {

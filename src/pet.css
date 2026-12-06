@@ -45,6 +45,7 @@ body.web .dash-row { display: none; }
   body.web .web-hint { font-size: 12.5px; bottom: 20%; white-space: nowrap; }
   body.web .hint { display: none; }
 }
+body.web .web-hint.save-warning { box-sizing: border-box; width: max-content; max-width: calc(100% - 24px); white-space: normal; animation: none; text-align: center; }
 @keyframes hintFloat { 0%, 100% { transform: translate(-50%, 0); } 50% { transform: translate(-50%, -4px); } }
 
 .caption { position: absolute; left: 12px; right: 12px; bottom: 8px; font-size: 11px; color: #9dbbb0; opacity: 0; transition: opacity .25s;
